@@ -1,0 +1,13 @@
+# secrets: never commit your API keys
+.env
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# your videos, caches, models, music and exports (big and personal)
+data/
+
+# logs
+*.log

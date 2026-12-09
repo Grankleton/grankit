@@ -1,0 +1,398 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GrankIT</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 1100px; margin: 20px auto; padding: 0 16px; color: #222; }
+  h1 { margin: 0 0 4px; } .muted { color: #777; font-size: 13px; }
+  .tabs button { padding: 8px 16px; border: 1px solid #aaa; background: #eee; cursor: pointer; }
+  .tabs button.on { background: #222; color: #fff; }
+  fieldset { border: 1px solid #ccc; margin: 10px 0; padding: 12px; }
+  label { display: inline-block; margin: 4px 14px 4px 0; font-size: 14px; }
+  input[type=text], input[type=url], textarea, select { padding: 5px; font: inherit; font-size: 14px; }
+  input.wide, textarea { width: 100%; box-sizing: border-box; }
+  input[type=number] { width: 70px; padding: 5px; }
+  button.go { padding: 10px 24px; font-size: 16px; background: #1a6; color: #fff; border: 0; cursor: pointer; }
+  .warn { background: #fff3cd; padding: 8px; border: 1px solid #e6c200; margin: 8px 0; font-size: 14px; }
+  .err { color: #b00; white-space: pre-wrap; font-size: 13px; }
+  .job { border: 1px solid #ccc; padding: 10px; margin: 10px 0; }
+  .bar { height: 8px; background: #eee; margin: 6px 0; } .bar div { height: 100%; background: #1a6; }
+  .clips { display: flex; flex-wrap: wrap; gap: 12px; }
+  .clip { width: 250px; border: 1px solid #ddd; padding: 8px; font-size: 13px; }
+  .clip video { width: 100%; max-height: 420px; background: #000; }
+  .score { font-weight: bold; color: #1a6; } details { font-size: 12px; }
+  .modes { margin: 12px 0 4px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .modes button { padding: 6px 14px; border: 1px solid #aaa; background: #fff; cursor: pointer; border-radius: 16px; }
+  .modes button.on { background: #1a6; border-color: #1a6; color: #fff; }
+  .modes button:disabled { opacity: .45; cursor: not-allowed; }
+  .note { background: #eef8f2; border: 1px solid #b7e1c8; padding: 8px; font-size: 13px; margin: 8px 0; }
+  .free-only { display: none; } body.free .free-only { display: block; } body.free span.free-only { display: inline; }
+  body.free .ai-only { display: none; }
+  pre { white-space: pre-wrap; font-size: 11px; background: #f6f6f6; padding: 6px; max-height: 200px; overflow: auto; }
+</style>
+</head>
+<body>
+<h1>GrankIT</h1>
+<div class="muted" id="status">Loading…</div>
+<div id="warnings"></div>
+
+<div class="modes">
+  <b>Mode:</b>
+  <button id="mode-ai" onclick="setMode('ai')">AI mode (Claude)</button>
+  <button id="mode-free" onclick="setMode('free')">Free mode (no API key)</button>
+  <span class="muted" id="modeHint"></span>
+</div>
+
+<div class="tabs" style="margin-top:12px">
+  <button id="tab-clip" class="on" onclick="tab('clip')">AI Clipping (long video → shorts)</button>
+  <button id="tab-gen" onclick="tab('gen')">AI Video Generation (text → video)</button>
+</div>
+
+<!-- ================= CLIPPING ================= -->
+<form id="clipForm">
+  <input type="hidden" name="picker" value="ai">
+  <div class="note free-only"><b>Free mode:</b> clips are picked on your computer. Every possible moment gets
+    scored on loudness, speaking pace, hook phrases, emotional words, whether it's a complete thought, and your
+    topic. Titles, hooks, captions and hashtags come from the transcript. Manual ranges still work too.</div>
+  <fieldset><legend>Source</legend>
+    <input class="wide" type="url" name="url" placeholder="Paste a YouTube link (or any yt-dlp supported URL)">
+    <div style="margin-top:6px">…or upload a video file: <input type="file" name="file" accept="video/*"></div>
+  </fieldset>
+  <fieldset><legend>Clips</legend>
+    <label>Number of clips <input type="number" name="num_clips" value="5" min="1" max="20"></label>
+    <label>Clip length: min <input type="number" name="min_len" value="20" min="5"> s</label>
+    <label>max <input type="number" name="max_len" value="60" min="10"> s</label>
+    <label>Aspect ratio <select name="aspect" class="aspects"></select></label>
+    <label>Reframing
+      <select name="reframe">
+        <option value="auto">Auto (follow speaker's face)</option>
+        <option value="center">Center crop</option>
+        <option value="fit">Fit whole frame (blurred background)</option>
+      </select></label>
+    <br>
+    <label>Find moments about (optional) <input type="text" name="topic" size="40" placeholder="e.g. money advice, funny moments"></label>
+    <label>Only search between <input type="text" name="range_start" size="7" placeholder="0:00"> and
+      <input type="text" name="range_end" size="7" placeholder="end"></label>
+  </fieldset>
+  <fieldset><legend>Captions</legend>
+    <label>Style <select name="caption_style" class="capstyles"></select></label>
+    <label>Position <select name="caption_pos"><option value="lower">Lower</option><option value="middle">Middle</option><option value="upper">Top</option></select></label>
+    <label>Language <input type="text" name="language" size="5" placeholder="auto"> <span class="muted">(e.g. en, es)</span></label>
+  </fieldset>
+  <fieldset><legend>Effects</legend>
+    <label>Effects <select name="effects_level" class="fxsel"></select></label>
+    <label>Punchline emoji <select name="ending_emoji" class="endsel"></select></label>
+    <label><input type="checkbox" name="jumpcuts" value="1" checked> Cut out pauses (fast jump cuts)</label>
+    <label>Layout <select name="layout" id="layoutSel">
+      <option value="full">Full frame</option>
+      <option value="split" id="splitOpt">Split screen: clip on top, your background footage below</option></select></label>
+    <div class="muted" id="bgHint"></div>
+    <div class="muted">Edit style: bright warm color grade, a few punch-in zooms on the strongest moments, glow flashes
+      and motion-blur whips at cuts, and a punchline ending with a golden meme look, a slow push-in and one big emoji.
+      Works best with the "Edit style" captions (picked for you when you turn effects on).</div>
+  </fieldset>
+  <fieldset><legend>Music</legend>
+    <label>Track <select name="music_choice" class="musicsel"></select></label>
+    <label>Volume <input type="range" name="music_volume" min="0" max="100" value="60"
+      oninput="this.nextElementSibling.textContent=this.value+'%'"><span>60%</span></label>
+    <div class="muted">Music gets quieter while people talk, and the track's beat drop is lined up with the punchline.</div>
+    <details class="musiclib"><summary>Your music library (<span class="mcount">0</span> tracks)</summary>
+      <div class="musiclist"></div>
+      <div style="margin-top:6px"><input type="file" accept="audio/*" class="musicfile" multiple>
+        <button type="button" onclick="uploadMusic(this)">Add to library</button> <span class="err mus-err"></span></div>
+      <div class="muted">Use music you're allowed to use, or YouTube may mute or claim the video. Free sources:
+        YouTube Studio's Audio Library (search "phonk" or "hype"), Pixabay Music, and NCS (NoCopyrightSounds).
+        Files are kept in <code class="mdir"></code>.</div>
+    </details>
+  </fieldset>
+  <fieldset><legend>Manual mode (optional — skips AI picking)</legend>
+    <input class="wide" type="text" name="manual_ranges" placeholder="e.g. 1:20-2:05, 10:00-10:45">
+  </fieldset>
+  <button class="go" type="submit">Get clips</button> <span class="err" id="clipErr"></span>
+</form>
+
+<!-- ================= GENERATION ================= -->
+<form id="genForm" style="display:none">
+  <fieldset><legend><span class="ai-only">Describe your video</span><span class="free-only">Write your script</span></legend>
+    <div class="note free-only"><b>Free mode:</b> you write the words, and GrankIT adds the voiceover, visuals,
+      headlines and captions. Leave a blank line between scenes. Optional extras: a first line like
+      <code># My title</code>, and <code>[Headline]</code> at the start of a scene to set its on-screen text.
+      Without blank lines, the script is split into scenes for you. The video length follows your script.</div>
+    <textarea name="prompt" rows="8" id="genPrompt"></textarea>
+  </fieldset>
+  <fieldset><legend>Look</legend>
+    <label>Visual type
+      <select name="visual_mode">
+        <option value="illustrated" class="needs-key">AI illustrations (Claude draws each scene)</option>
+        <option value="stock">Stock footage (needs Pexels key)</option>
+        <option value="text">Animated text on gradient</option>
+      </select></label>
+    <label>Visual style <select name="style" id="styles"></select></label>
+    <label>Extra style notes <input type="text" name="style_extra" size="30" placeholder="optional"></label>
+    <label>Aspect ratio <select name="aspect" class="aspects"></select></label>
+    <label class="ai-only">Length <input type="number" name="duration" value="30" min="10" max="180"> s</label>
+  </fieldset>
+  <fieldset><legend>Voice &amp; captions</legend>
+    <label>Voice <select name="voice" id="voices"></select></label>
+    <label>Caption style <select name="caption_style" class="capstyles"></select></label>
+    <label>Position <select name="caption_pos"><option value="lower">Lower</option><option value="middle">Middle</option><option value="upper">Top</option></select></label>
+  </fieldset>
+  <fieldset><legend>Effects</legend>
+    <label>Effects <select name="effects" class="fxsel"></select></label>
+    <label>Punchline emoji <select name="ending_emoji" class="endsel"></select></label>
+    <div class="muted">Edit style: bright warm color grade, a few punch-in zooms on the strongest moments, glow flashes
+      and motion-blur whips at cuts, and a punchline ending with a golden meme look, a slow push-in and one big emoji.
+      Works best with the "Edit style" captions (picked for you when you turn effects on).</div>
+  </fieldset>
+  <fieldset><legend>Music</legend>
+    <label>Track <select name="music" class="musicsel"></select></label>
+    <label>Volume <input type="range" name="music_volume" min="0" max="100" value="60"
+      oninput="this.nextElementSibling.textContent=this.value+'%'"><span>60%</span></label>
+    <div class="muted">Music gets quieter while people talk, and the track's beat drop is lined up with the punchline.</div>
+    <details class="musiclib"><summary>Your music library (<span class="mcount">0</span> tracks)</summary>
+      <div class="musiclist"></div>
+      <div style="margin-top:6px"><input type="file" accept="audio/*" class="musicfile" multiple>
+        <button type="button" onclick="uploadMusic(this)">Add to library</button> <span class="err mus-err"></span></div>
+      <div class="muted">Use music you're allowed to use, or YouTube may mute or claim the video. Free sources:
+        YouTube Studio's Audio Library (search "phonk" or "hype"), Pixabay Music, and NCS (NoCopyrightSounds).
+        Files are kept in <code class="mdir"></code>.</div>
+    </details>
+  </fieldset>
+  <button class="go" type="submit">Generate video</button> <span class="err" id="genErr"></span>
+</form>
+
+<details id="exportBox" style="margin:16px 0" ontoggle="this.open && loadExportInfo()">
+  <summary><b>Export / share GrankIT</b></summary>
+  <fieldset>
+    <div class="muted">Downloads one zip with the whole app, ready to send to a friend. Your <code>.env</code> (API keys)
+      is never included, and neither are the big caches (downloaded videos, Whisper model, Python packages); those are
+      re-created automatically on their computer.</div>
+    <label><input type="checkbox" id="exProjects" checked> My finished projects <span class="muted" id="exProjSize"></span></label>
+    <label><input type="checkbox" id="exMusic"> My music library <span class="muted" id="exMusicSize"></span></label>
+    <label><input type="checkbox" id="exBg"> Split-screen backgrounds <span class="muted" id="exBgSize"></span></label>
+    <br><button type="button" class="go" id="exBtn" onclick="doExport()">Download export zip</button>
+    <span class="muted" id="exMsg"></span>
+    <div class="muted" style="margin-top:6px">Your friend unzips it and double-clicks <code>run.bat</code> (Windows) or
+      runs <code>./run.sh</code> (Mac/Linux). They need Python and FFmpeg installed; the README inside explains it.</div>
+  </fieldset>
+</details>
+
+<h2>Your projects</h2>
+<div id="jobs"></div>
+
+<script>
+const $ = s => document.querySelector(s);
+function tab(t) {
+  $('#clipForm').style.display = t === 'clip' ? '' : 'none';
+  $('#genForm').style.display = t === 'gen' ? '' : 'none';
+  $('#tab-clip').className = t === 'clip' ? 'on' : '';
+  $('#tab-gen').className = t === 'gen' ? 'on' : '';
+}
+function fill(sel, obj) { document.querySelectorAll(sel).forEach(s => {
+  s.innerHTML = Object.entries(obj).map(([k, v]) => `<option value="${k}">${v}</option>`).join(''); }); }
+function esc(s) { return String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+
+const PROMPT_PH = {
+  ai: 'e.g. 5 surprising facts about octopuses, ending with a call to follow',
+  free: '# 3 octopus facts you won\'t believe\n\n[Three hearts] An octopus has three hearts, and two of them stop when it swims.\n\n' +
+        '[Blue blood] Its blood is blue, because it carries copper instead of iron.\n\n' +
+        '[Nine brains] Each arm has its own mini brain. Follow for more!'
+};
+let hasKey = false;
+function setMode(m) {
+  if (m === 'ai' && !hasKey) m = 'free';
+  localStorage.setItem('grankit-mode', m);
+  document.body.classList.toggle('free', m === 'free');
+  $('#mode-ai').className = m === 'ai' ? 'on' : '';
+  $('#mode-free').className = m === 'free' ? 'on' : '';
+  $('#clipForm [name=picker]').value = m;
+  $('#genPrompt').placeholder = PROMPT_PH[m];
+  const vm = $('#genForm [name=visual_mode]'), ill = vm.querySelector('.needs-key');
+  ill.disabled = ill.hidden = (m === 'free' && !hasKey);
+  if (ill.disabled && vm.value === 'illustrated') vm.value = 'text';
+  $('#clipForm .go').textContent = m === 'free' ? 'Get clips (free)' : 'Get clips';
+  $('#genForm .go').textContent = m === 'free' ? 'Make video from my script' : 'Generate video';
+}
+function mode() { return document.body.classList.contains('free') ? 'free' : 'ai'; }
+
+function renderMusic(list, dir) {
+  document.querySelectorAll('.musicsel').forEach(sel => {
+    const keep = sel.value;
+    sel.innerHTML = '<option value="none">No music</option>' +
+      (list.length ? '<option value="random">Random from my music</option>' : '') +
+      list.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join('');
+    if ([...sel.options].some(o => o.value === keep)) sel.value = keep;
+    else if (list.length) sel.value = 'random';
+  });
+  document.querySelectorAll('.mcount').forEach(e => e.textContent = list.length);
+  if (dir) document.querySelectorAll('.mdir').forEach(e => e.textContent = dir);
+  document.querySelectorAll('.musiclist').forEach(box => {
+    box.innerHTML = list.length ? list.map(n => `<div>🎵 ${esc(n)}
+        <button type="button" data-n="${esc(n)}" onclick="deleteMusic(this.dataset.n)">remove</button></div>`).join('')
+      : '<div class="muted">No tracks yet. Add some below.</div>';
+  });
+}
+async function uploadMusic(btn) {
+  const box = btn.parentElement, input = box.querySelector('.musicfile'), err = box.querySelector('.mus-err');
+  err.textContent = '';
+  if (!input.files.length) { err.textContent = 'Choose audio files first.'; return; }
+  btn.disabled = true; btn.textContent = 'Uploading…';
+  let list = null;
+  try {
+    for (const f of input.files) {
+      const fd = new FormData(); fd.append('file', f);
+      const r = await fetch('/api/music', { method: 'POST', body: fd });
+      const j = await r.json(); if (!r.ok) throw new Error(j.detail || 'Upload failed');
+      list = j.music;
+    }
+    input.value = '';
+  } catch (e) { err.textContent = e.message; }
+  btn.disabled = false; btn.textContent = 'Add to library';
+  if (list) renderMusic(list);
+}
+async function deleteMusic(name) {
+  if (!confirm('Remove "' + name + '" from your music library?')) return;
+  const r = await fetch('/api/music/' + encodeURIComponent(name), { method: 'DELETE' });
+  if (r.ok) renderMusic((await r.json()).music);
+}
+
+function mb(n) { return n > 1e9 ? (n / 1e9).toFixed(1) + ' GB' : Math.max(0.1, n / 1e6).toFixed(1) + ' MB'; }
+async function loadExportInfo() {
+  const i = await (await fetch('/api/export/info')).json();
+  $('#exProjSize').textContent = `(${i.projects_count} projects, ${mb(i.projects)})`;
+  $('#exMusicSize').textContent = `(${mb(i.music)}; only share music you're allowed to)`;
+  $('#exBgSize').textContent = `(${mb(i.backgrounds)})`;
+}
+function doExport() {
+  const q = new URLSearchParams({ projects: +$('#exProjects').checked, music_files: +$('#exMusic').checked,
+                                  backgrounds: +$('#exBg').checked });
+  $('#exMsg').textContent = 'Building the zip… your download starts in a moment (bigger with projects included).';
+  window.location = '/api/export?' + q;
+  setTimeout(() => $('#exMsg').textContent = '', 15000);
+}
+
+async function loadOptions() {
+  const o = await (await fetch('/api/options')).json();
+  fill('.aspects', Object.fromEntries(o.aspects.map(a => [a, a])));
+  fill('.capstyles', o.caption_styles);
+  fill('.fxsel', o.effects);
+  fill('.endsel', o.ending_emojis);
+  renderMusic(o.music, o.music_dir);
+  document.querySelectorAll('.fxsel').forEach(sel => sel.onchange = () => {
+    // edit effects look best with the edit-style captions in the middle; the user can change it back
+    if (sel.value !== 'off') {
+      sel.form.querySelector('.capstyles').value = 'edit_glow';
+      sel.form.querySelector('[name=caption_pos]').value = 'middle';
+    }
+  });
+  const nbg = o.backgrounds.length;
+  $('#splitOpt').disabled = !nbg;
+  $('#bgHint').innerHTML = nbg
+    ? `Split screen backgrounds: ${nbg} video(s) in <code>${esc(o.backgrounds_dir)}</code>. One is picked at random for each clip.`
+    : `To use split screen, put looping background videos (gameplay, slime, satisfying clips; ones you have the rights to)
+       in <code>${esc(o.backgrounds_dir)}</code>, then reload this page.`;
+  fill('#styles', Object.fromEntries(Object.keys(o.styles).map(k => [k, k.replace('_', ' ')])));
+  fill('#voices', o.voices);
+  $('#status').textContent = `Model: ${o.model} · Whisper: ${o.whisper_model}`;
+  const w = [];
+  if (!o.ffmpeg) w.push('FFmpeg not found on PATH — nothing can render until you install it.');
+  hasKey = o.claude_key;
+  $('#mode-ai').disabled = !hasKey;
+  $('#modeHint').textContent = hasKey ? '' : 'AI mode needs an ANTHROPIC_API_KEY in .env (restart after adding it).';
+  setMode(hasKey ? (localStorage.getItem('grankit-mode') || 'ai') : 'free');
+  if (!o.pexels_key) w.push('No PEXELS_API_KEY — the "Stock footage" visual type is unavailable (the others work).');
+  if (!o.svg_renderer) w.push('cairosvg not installed — AI illustrations will fall back to gradients.');
+  $('#warnings').innerHTML = w.map(x => `<div class="warn">${x}</div>`).join('');
+}
+
+$('#clipForm').onsubmit = async e => {
+  e.preventDefault(); $('#clipErr').textContent = '';
+  const fd = new FormData(e.target);
+  if (!fd.get('file') || !fd.get('file').name) fd.delete('file');
+  const btn = e.target.querySelector('button.go'), label = btn.textContent; btn.disabled = true; btn.textContent = 'Uploading…';
+  try {
+    const r = await fetch('/api/clip', { method: 'POST', body: fd });
+    const j = await r.json(); if (!r.ok) throw new Error(j.detail || 'Error');
+    refresh();
+  } catch (err) { $('#clipErr').textContent = err.message; }
+  btn.disabled = false; btn.textContent = label;
+};
+
+$('#genForm').onsubmit = async e => {
+  e.preventDefault(); $('#genErr').textContent = '';
+  const body = Object.fromEntries(new FormData(e.target)); body.duration = +body.duration || 30;
+  body.music_volume = +body.music_volume;
+  body.script_source = mode() === 'free' ? 'own' : 'ai';
+  const r = await fetch('/api/generate', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body) });
+  const j = await r.json(); if (!r.ok) { $('#genErr').textContent = j.detail || 'Error'; return; }
+  refresh();
+};
+
+async function del(id, active) {
+  const msg = active ? 'This project is still processing. Stop it and delete it with its files?'
+                     : 'Delete this project and its files?';
+  if (!confirm(msg)) return;
+  const el = document.getElementById('job-' + id);
+  if (el) el.style.opacity = 0.4;
+  try {
+    const r = await fetch('/api/jobs/' + id, { method: 'DELETE' });
+    if (!r.ok && r.status !== 404) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
+    if (el) el.remove();
+    delete rendered[id];
+  } catch (err) {
+    if (el) el.style.opacity = '';
+    alert('Could not delete: ' + err.message);
+  }
+  refresh();
+}
+async function showLog(id) {
+  const j = await (await fetch('/api/jobs/' + id)).json();
+  document.getElementById('log-' + id).textContent = j.log.join('\n');
+}
+function copy(text) { navigator.clipboard.writeText(text); }
+
+const rendered = {};
+async function refresh() {
+  const list = await (await fetch('/api/jobs')).json();
+  const box = $('#jobs');
+  if (!list.length) { box.innerHTML = '<p class="muted">Nothing yet.</p>'; return; }
+  for (const j of list) {
+    const key = j.id + j.status + j.outputs.length + j.progress + j.message;
+    if (rendered[j.id] === key) continue;
+    rendered[j.id] = key;
+    let el = document.getElementById('job-' + j.id);
+    if (!el) { el = document.createElement('div'); el.className = 'job'; el.id = 'job-' + j.id; box.prepend(el); }
+    const p = j.params;
+    const title = j.type === 'clip' ? (j.source_title || p.url || p.upload_name) : (j.script_title || p.prompt);
+    el.innerHTML = `
+      <b>${j.type === 'clip' ? '✂️ Clips' : '🎬 Generated'}:</b> ${esc(title)}
+      <span class="muted"> · ${new Date(j.created * 1000).toLocaleString()} · ${j.status}</span>
+      <button style="float:right" onclick="del('${j.id}', ${j.status === 'running' || j.status === 'queued'})">${j.status === 'running' || j.status === 'queued' ? 'Stop &amp; delete' : 'Delete'}</button>
+      ${j.status === 'running' || j.status === 'queued' ? `<div class="bar"><div style="width:${Math.round(j.progress * 100)}%"></div></div>
+        <div class="muted">${esc(j.message)}</div>` : ''}
+      ${j.error ? `<div class="err">${esc(j.error)}</div>` : ''}
+      <div class="clips">${j.outputs.map(o => `
+        <div class="clip">
+          <video src="${o.file}" poster="${o.thumb}" controls preload="none"></video>
+          <div><b>${esc(o.title)}</b></div>
+          ${o.score != null ? `<div>Virality score: <span class="score">${o.score}</span>/100</div>` : ''}
+          ${o.range ? `<div class="muted">${o.range} (${o.duration}s)</div>` : `<div class="muted">${o.duration}s</div>`}
+          ${o.hook ? `<div><i>Hook:</i> ${esc(o.hook)}</div>` : ''}
+          ${o.description ? `<div>${esc(o.description)} ${esc((o.hashtags || []).join(' '))}
+             <button onclick="copy(this.dataset.t)" data-t="${esc(o.description + ' ' + (o.hashtags || []).join(' '))}">Copy caption</button></div>` : ''}
+          ${o.reason ? `<details><summary>Why this clip</summary>${esc(o.reason)}</details>` : ''}
+          ${o.script ? `<details><summary>Script</summary><pre>${esc(o.script)}</pre></details>` : ''}
+          <a href="${o.file}" download>⬇ Download MP4</a>
+        </div>`).join('')}</div>
+      <details ontoggle="this.open && showLog('${j.id}')"><summary>Log</summary><pre id="log-${j.id}"></pre></details>`;
+  }
+  const ids = new Set(list.map(j => 'job-' + j.id));
+  [...box.children].forEach(c => { if (c.id && !ids.has(c.id)) c.remove(); });
+}
+
+loadOptions(); refresh(); setInterval(refresh, 2500);
+</script>
+</body>
+</html>
