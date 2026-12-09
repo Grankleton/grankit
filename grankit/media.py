@@ -1,7 +1,9 @@
 """Thin FFmpeg / ffprobe helpers."""
 import json
+import re
 import shutil
 import subprocess
+from pathlib import Path
 
 from . import jobs
 
@@ -63,11 +65,20 @@ def probe(path):
     return res
 
 
-def ass_path(path):
-    """Escape a filesystem path for use inside the ffmpeg ass= filter (Windows-safe)."""
+def ass_filter(path):
+    """The ffmpeg `ass=<file>` filter for a subtitle file, escaped so any path works inside a
+    filter graph: Windows drive letters and also apostrophes, commas or brackets in folder names
+    (e.g. C:/Users/O'Brien). FFmpeg reads the value through two levels of escaping, so escape
+    for the filter option first, then for the graph."""
     p = str(path).replace("\\", "/")
-    p = p.replace(":", "\\:").replace("'", "\\'")
-    return p
+    p = re.sub(r"([\\':])", r"\\\1", p)          # level 1: the filter's option value
+    p = re.sub(r"([\\'\[\],;])", r"\\\1", p)     # level 2: the filter graph
+    return f"ass={p}"
+
+
+def concat_line(path):
+    """One `file '...'` line for an ffmpeg concat list; an apostrophe in the path is written as '\\''."""
+    return "file '" + Path(path).as_posix().replace("'", "'\\''") + "'\n"
 
 
 def thumbnail(video, out_jpg, at=0.5):

@@ -34,8 +34,20 @@ def cancel_requested():
     return bool(ev and ev.is_set())
 
 
-def _save():
+_SAVE_EVERY = 1.0      # seconds between writes of jobs.json for progress/log updates
+_last_save = 0.0
+
+
+def _save(force=False):
+    """Write jobs.json. Progress ticks and log lines arrive many times a second (e.g. during a
+    download), so those writes are limited to one a second; the page reads jobs from memory and
+    stays live anyway. Status changes and deletions (force=True) are always written at once."""
+    global _last_save
     with _save_lock:
+        now = time.monotonic()
+        if not force and now - _last_save < _SAVE_EVERY:
+            return
+        _last_save = now
         with _lock:
             data = json.dumps(list(_jobs.values()), indent=1)
         tmp = _DB.with_suffix(".tmp")
@@ -71,7 +83,7 @@ class Job:
         self.check()
         with _lock:
             self.data.update(kw)
-        _save()
+        _save(force="status" in kw)
 
     def log(self, msg):
         self.check()
@@ -113,7 +125,7 @@ def submit(kind, params, fn):
     with _lock:
         _jobs[jid] = data
         _cancel[jid] = event
-    _save()
+    _save(force=True)
     job = Job(data, event)
 
     def runner():
@@ -129,7 +141,7 @@ def submit(kind, params, fn):
                 with _lock:
                     data["log"].append(traceback.format_exc()[-3000:])
                     data.update(status="failed", error=str(e)[:2000], message="Failed")
-                _save()
+                _save(force=True)
         finally:
             _current.event = None
             with _lock:
@@ -159,7 +171,7 @@ def delete(jid):
         event = _cancel.get(jid)
         if event:
             event.set()
-    _save()
+    _save(force=True)
     if j and not event:
         _remove_files(j)
     return j
