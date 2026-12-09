@@ -70,22 +70,23 @@ def transcribe(video_path, cache_path, language=None, progress=None, log=None):
         return json.loads(cache_path.read_text(encoding="utf-8"))
 
     wav = cache_path.with_suffix(".wav")
-    ffmpeg(["-i", video_path, "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wav], log)
-
-    audio = _read_wav(wav)
-    try:
-        segments, info = _run(_get_model(), audio, language, progress)
-    except RuntimeError as e:
-        # WHISPER_DEVICE=auto picks CUDA whenever an NVIDIA GPU is visible, but the CUDA 12
-        # libraries (cuBLAS/cuDNN) may not be installed. Fall back to CPU instead of failing.
-        if config.WHISPER_DEVICE != "auto" or not _is_gpu_lib_error(e):
-            raise
-        if log:
-            log(f"GPU transcription unavailable ({e}); falling back to CPU (slower)")
-        segments, info = _run(_get_model(force_cpu=True), audio, language, progress)
+    try:  # the WAV is ~115 MB per hour of video: remove it even when the job fails or is deleted
+        ffmpeg(["-i", video_path, "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wav], log)
+        audio = _read_wav(wav)
+        try:
+            segments, info = _run(_get_model(), audio, language, progress)
+        except RuntimeError as e:
+            # WHISPER_DEVICE=auto picks CUDA whenever an NVIDIA GPU is visible, but the CUDA 12
+            # libraries (cuBLAS/cuDNN) may not be installed. Fall back to CPU instead of failing.
+            if config.WHISPER_DEVICE != "auto" or not _is_gpu_lib_error(e):
+                raise
+            if log:
+                log(f"GPU transcription unavailable ({e}); falling back to CPU (slower)")
+            segments, info = _run(_get_model(force_cpu=True), audio, language, progress)
+    finally:
+        wav.unlink(missing_ok=True)
     result = {"language": info.language, "segments": segments}
     cache_path.write_text(json.dumps(result), encoding="utf-8")
-    wav.unlink(missing_ok=True)
     return result
 
 

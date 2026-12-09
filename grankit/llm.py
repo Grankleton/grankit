@@ -85,10 +85,16 @@ Return JSON exactly like:
   "virality_score": 87, "description": "1-2 sentence social caption", "hashtags": ["#tag1", "#tag2", "#tag3"]}}]}}
 virality_score is 0-100. Sort clips by virality_score descending."""
         data = _extract_json(ask(HIGHLIGHT_SYSTEM, user, max_tokens=6000))
-        candidates.extend(data.get("clips", data if isinstance(data, list) else []))
+        candidates.extend((data.get("clips") or []) if isinstance(data, dict) else data)
 
+    candidates = [c for c in candidates if isinstance(c, dict)]
+    for c in candidates:  # Claude may send null, "87" or "high"; keep the sort from crashing on it
+        try:
+            c["virality_score"] = max(0, min(100, int(float(c.get("virality_score")))))
+        except (TypeError, ValueError):
+            c["virality_score"] = 0
     clips = []
-    for c in sorted(candidates, key=lambda c: -float(c.get("virality_score", 0))):
+    for c in sorted(candidates, key=lambda c: -c["virality_score"]):
         try:
             start, end = float(c["start"]), float(c["end"])
         except (KeyError, TypeError, ValueError):
@@ -102,7 +108,7 @@ virality_score is 0-100. Sort clips by virality_score descending."""
         clips.append(c)
         if len(clips) >= num_clips:
             break
-    return sorted(clips, key=lambda c: -float(c.get("virality_score", 0)))
+    return sorted(clips, key=lambda c: -c["virality_score"])
 
 
 def snap_to_words(segments, start, end, min_len, max_len):

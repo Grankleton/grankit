@@ -7,7 +7,7 @@ from pathlib import Path
 import random
 
 from . import captions, config, effects, jobs, llm, music, offline, reframe
-from .media import ass_path, fmt_ts, ffmpeg, parse_ts, probe, require_ffmpeg, thumbnail
+from .media import ass_filter, fmt_ts, ffmpeg, parse_ts, probe, require_ffmpeg, thumbnail
 from .transcribe import transcribe, words_between
 
 
@@ -173,7 +173,7 @@ def render_clip(src, info, start, end, out_path, transcript, aspect, mode, capti
     if caption_style != "none" and cap_words:
         ass = Path(out_path).with_suffix(".ass")
         ass.write_text(captions.build_ass(cap_words, out_w, out_h, caption_style, caption_pos), encoding="utf-8")
-        captions_vf = f"ass='{ass_path(ass)}'"
+        captions_vf = ass_filter(ass)
 
     mus = music.prepare(music_choice, music_volume, out_dur, effects.ending_time(out_dur, fx), log=job.log)
     extra, fx_graph, v_out, a_out = effects.compose(
@@ -190,6 +190,17 @@ def render_clip(src, info, start, end, out_path, transcript, aspect, mode, capti
 
 
 def run(job, p):
+    try:
+        _run(job, p)
+    finally:
+        # an uploaded video is only needed while its job runs (its transcript stays cached), so
+        # don't let uploads pile up in data/sources. Downloaded YouTube videos are kept for reuse.
+        up = p.get("upload_path")
+        if up and Path(up).parent.resolve() == config.SOURCES_DIR.resolve():
+            Path(up).unlink(missing_ok=True)
+
+
+def _run(job, p):
     require_ffmpeg()
     out_dir = config.OUTPUTS_DIR / job.id
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -206,8 +217,12 @@ def run(job, p):
         raise RuntimeError("That file has no video stream.")
     job.log(f"Source: {info['width']}x{info['height']}, {fmt_ts(info['duration'])}")
 
-    range_start = parse_ts(p.get("range_start") or "") or 0.0
-    range_end = parse_ts(p.get("range_end") or "") or info["duration"]
+    # an empty box means "from the start" / "to the end"; a typed 0 is a real time, not "empty"
+    range_start = parse_ts(p.get("range_start") or "")
+    range_start = 0.0 if range_start is None else range_start
+    range_end = parse_ts(p.get("range_end") or "")
+    range_end = info["duration"] if range_end is None or range_end <= range_start else min(range_end,
+                                                                                          info["duration"])
     manual = parse_manual_ranges(p.get("manual_ranges", ""))
 
     # 2. transcript (needed for captions and for AI picking)

@@ -36,6 +36,7 @@ def build(include_projects=True, include_music=False, include_backgrounds=False)
             done = [j for j in (jobs.get(x["id"]) for x in jobs.all_jobs()) if j and j["status"] == "done"]
             for j in done:
                 j["params"].pop("upload_path", None)  # points at a file on this computer only
+                j["log"] = []  # logs hold full paths on this computer (your user/folder names)
                 folder = config.OUTPUTS_DIR / j["id"]
                 if folder.is_dir():
                     for f in sorted(folder.iterdir()):
