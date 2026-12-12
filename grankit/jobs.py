@@ -98,11 +98,12 @@ def _remove_files(data):
     jid = data["id"]
     shutil.rmtree(config.OUTPUTS_DIR / jid, ignore_errors=True)
     shutil.rmtree(config.WORK_DIR / jid, ignore_errors=True)
-    upload = (data.get("params") or {}).get("upload_path")
-    if upload:
-        p = Path(upload)
-        if p.parent.resolve() == config.SOURCES_DIR.resolve():
-            p.unlink(missing_ok=True)
+    for key in ("upload_path", "chat_path"):  # files uploaded just for this project
+        upload = (data.get("params") or {}).get(key)
+        if upload:
+            p = Path(upload)
+            if p.parent.resolve() == config.SOURCES_DIR.resolve():
+                p.unlink(missing_ok=True)
 
 
 def submit(kind, params, fn):
@@ -163,3 +164,25 @@ def delete(jid):
     if j and not event:
         _remove_files(j)
     return j
+
+
+REVIEW_STATES = ("pending", "approved", "rejected")
+
+
+def set_review(jid, index, state):
+    """Approve or reject one clip of a project (the review step before anything gets posted)."""
+    if state not in REVIEW_STATES:
+        raise ValueError(state)
+    with _lock:
+        j = _jobs.get(jid)
+        if not j or not 0 <= index < len(j["outputs"]):
+            return False
+        j["outputs"][index]["review"] = state
+    _save()
+    return True
+
+
+def find(**match):
+    """Jobs whose fields equal all of `match` (e.g. vod_id='123')."""
+    with _lock:
+        return [dict(j) for j in _jobs.values() if all(j.get(k) == v for k, v in match.items())]

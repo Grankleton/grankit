@@ -19,8 +19,13 @@ LEVELS = {
     "off": dict(label="Off"),
     "edit": dict(label="Edit style: warm grade, glow flashes, whip cuts, punchline ending", gap=3.5, amp=0.09,
                  shake_every=0, sfx_vol=0.35, grade=(1.18, 1.05, 0.03), progress=False),
-    "hype": dict(label="Edit style + extra hype: more zooms and shakes", gap=1.8, amp=0.13, shake_every=2,
+    "hype": dict(label="Edit style + extra hype: more zooms, progress bar", gap=1.8, amp=0.11, shake_every=0,
                  sfx_vol=0.45, grade=(1.3, 1.07, 0.04), progress=True),
+    # IRL clips get this automatically when effects are on: everything smooth, nothing choppy. The
+    # camera work comes from the wide, speaker-following crop (reframe.follow_streamer).
+    "irl": dict(label="IRL edit: louder audio, smooth wide camera that pans to whoever talks, warm grade",
+                gap=99, amp=0, shake_every=0, sfx_vol=0.45, grade=(1.2, 1.05, 0.03), progress=True,
+                loud=True, smooth=True),
 }
 ENDING_EMOJIS = {"auto": "Auto (matches the clip)", "💀": "💀 Skull", "😂": "😂 Laughing", "😱": "😱 Shocked",
                  "🤯": "🤯 Mind blown", "🔥": "🔥 Fire", "😭": "😭 Crying", "none": "No emoji"}
@@ -29,6 +34,7 @@ FPS = 30
 STRONG = set("""amazing awesome insane crazy unbelievable incredible shocking secret never always worst best
 biggest huge massive wow omg boom dangerous scary hilarious funny wild perfect epic giant tiny strong
 indestructible impossible destroyed broke break""".split())
+
 
 
 def _clean(word):
@@ -85,7 +91,10 @@ def plan(words, duration, level, cuts=(), seed=0):
             scored.append((s + rnd.random() * 0.3, w["start"]))
     picked = []
     for s, t in sorted(scored, reverse=True):
-        if all(abs(t - q[1]) >= cfg["gap"] for q in picked) and all(abs(t - c) > 0.5 for c in cuts):
+        near = 0.5
+        if cfg.get("smooth"):
+            break
+        if all(abs(t - q[1]) >= cfg["gap"] for q in picked) and all(abs(t - c) > near for c in cuts):
             picked.append((s, t))
     picked.sort(key=lambda q: q[1])
     pulses = []
@@ -174,22 +183,26 @@ def compose(words, duration, w, h, level, work_dir, video_in, audio_in, captions
             log(f"Effects ({level}): {len(p['pulses'])} zoom hits, {len(p['cuts'])} whip cuts"
                 + (f", punchline ending at {E:.1f}s" if E else ""))
         T = "(in/30)"
-        z, dx, dy = ["1"], [], []
+        z = ["1"]
         for q in p["pulses"]:
-            t0 = q["t"]
-            z.append(f"{q['amp']:.3f}*between({T},{t0},{t0 + 0.6:.2f})*exp(-({T}-{t0})*7)")
-            sfx_events.append((t0, "bass"))
-            if q["shake"]:
-                s = int(w * 0.03)
-                dx.append(f"{s}*sin(in*2.3)*between({T},{t0},{t0 + 0.35:.2f})")
-                dy.append(f"{int(s * 0.7)}*cos(in*2.9)*between({T},{t0},{t0 + 0.35:.2f})")
-        if E:
-            z.append(f"0.14*clip(({T}-{E})/{D - E:.2f},0,1)")  # slow push-in for the punchline
+            # a smooth zoom accent: eases in and back out over 0.9 s (no snaps, no shakes)
+            t0 = max(0.0, q["t"] - 0.15)
+            z.append(f"{q['amp']:.3f}*0.5*(1-cos(2*PI*clip(({T}-{t0:.2f})/0.9,0,1)))")
+            sfx_events.append((q["t"], "bass"))
+        if E:  # slow, eased push-in for the punchline
+            u = f"clip(({T}-{E})/{D - E:.2f},0,1)"
+            z.append(f"{0.07 if cfg.get('smooth') else 0.14}*{u}*{u}*(3-2*{u})")
         sat, con, bri = cfg["grade"]
-        chain = (f"{video_in}fps={FPS},zoompan=z='{_sum(z)}':x='iw/2-(iw/zoom/2)+{_sum(dx)}'"
-                 f":y='ih/2-(ih/zoom/2)+{_sum(dy)}':d=1:s={w}x{h}:fps={FPS},"
-                 f"eq=saturation={sat}:contrast={con}:brightness={bri}:gamma=1.03,"
-                 f"colortemperature=temperature=5600:mix=0.35")
+        ay = 0.4 if cfg.get("smooth") else 0.5  # IRL: zoom towards the face (upper part), not the middle
+        chain = f"{video_in}fps={FPS},scale={w}:{h},setsar=1"
+        if len(z) > 1:
+            # sub-pixel zoom (perspective), so slow zooms glide instead of jittering like zoompan
+            Z = f"({_sum(z)})"
+            x0, y0 = f"W*0.5*(1-1/{Z})", f"H*{ay}*(1-1/{Z})"
+            chain += (f",perspective=x0='{x0}':y0='{y0}':x1='{x0}+W/{Z}':y1='{y0}':x2='{x0}':y2='{y0}+H/{Z}'"
+                      f":x3='{x0}+W/{Z}':y3='{y0}+H/{Z}':eval=frame")
+        chain += (f",eq=saturation={sat}:contrast={con}:brightness={bri}:gamma=1.03,"
+                  f"colortemperature=temperature=5600:mix=0.35")
         # glow flashes on cuts and zoom hits; motion-blur whip across each jump cut
         flash_t = sorted(set(p["cuts"]) | {q["t"] for q in p["pulses"]})
         if flash_t:
@@ -202,8 +215,8 @@ def compose(words, duration, w, h, level, work_dir, video_in, audio_in, captions
         if E:
             chain += (f",colortemperature=temperature=3000:mix=0.9:enable='gte(t,{E})',"
                       f"colorbalance=rm=0.12:gm=0.04:bm=-0.12:rh=0.08:bh=-0.1:enable='gte(t,{E})',"
-                      f"eq=brightness=0.04:saturation=1.35:contrast=1.1:enable='gte(t,{E})',"
-                      f"eq=brightness=0.3:contrast=0.85:enable='between(t,{E},{E + 0.1:.2f})'")
+                      f"eq=brightness=0.04:saturation=1.35:contrast=1.1:enable='gte(t,{E})'"
+                      + ("" if cfg.get("smooth") else f",eq=brightness=0.3:contrast=0.85:enable='between(t,{E},{E + 0.1:.2f})'"))
             sfx_events.append((E, "boom"))
         if captions_vf:
             chain += "," + captions_vf
@@ -215,7 +228,8 @@ def compose(words, duration, w, h, level, work_dir, video_in, audio_in, captions
         if png:
             inputs += ["-loop", "1", "-framerate", str(FPS), "-t", f"{D:.2f}", "-i", str(png)]
             x = f"(W-w)/2+{int(w * 0.008)}*sin((t-{E})*5)"
-            y = f"H*0.52-h/2+{int(h * 0.006)}*sin((t-{E})*3.3)"
+            ey = 0.74 if cfg.get("smooth") else 0.52  # IRL: below the streamer's face, not over it
+            y = f"H*{ey}-h/2+{int(h * 0.006)}*sin((t-{E})*3.3)"
             graph.append(f"{cur}[{idx}:v]overlay=x='{x}':y='{y}':enable='gte(t,{E + 0.05:.2f})'[fx1]")
             cur, idx = "[fx1]", idx + 1
         if cfg["progress"]:
@@ -226,11 +240,17 @@ def compose(words, duration, w, h, level, work_dir, video_in, audio_in, captions
             graph.append(f"{cur}null[vout]")
 
     # ---------------- audio: original sound + sound effects + ducked music
-    if not sfx_events and not music:
+    loud = bool(on and cfg.get("loud") and audio_in)
+    if not sfx_events and not music and not loud:
         return inputs, graph, "[vout]", audio_in
     mix = []
     if audio_in:
-        graph.append(f"[{audio_in}]aresample=44100,aformat=channel_layouts=stereo,asplit=2[amain][akey]")
+        boost = ""
+        if loud:
+            # even out quiet talking and loud yelling, then a volume punch on every zoom hit
+            hits = "+".join(f"between(t,{q['t']:.2f},{q['t'] + 0.5:.2f})" for q in p["pulses"]) or "0"
+            boost = f",dynaudnorm=f=150:g=11:p=0.9:m=10,volume='1.15+0.4*({hits})':eval=frame"
+        graph.append(f"[{audio_in}]aresample=44100,aformat=channel_layouts=stereo{boost},asplit=2[amain][akey]")
         mix.append("[amain]")
     by_kind = {}
     for t, kind in sfx_events:
@@ -260,9 +280,10 @@ def compose(words, duration, w, h, level, work_dir, video_in, audio_in, captions
         idx += 1
     elif audio_in:
         graph.append("[akey]anullsink")
+    final = "loudnorm=I=-11:TP=-1:LRA=9,aresample=44100," if loud else ""  # loud like a phone edit
     if len(mix) == 1:
-        graph.append(f"{mix[0]}alimiter=limit=0.95[aout]")
+        graph.append(f"{mix[0]}{final}alimiter=limit=0.95[aout]")
     else:
         graph.append(f"{''.join(mix)}amix=inputs={len(mix)}:duration=longest:normalize=0,"
-                     f"alimiter=limit=0.95[aout]")
+                     f"{final}alimiter=limit=0.95[aout]")
     return inputs, graph, "[vout]", "[aout]"

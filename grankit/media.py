@@ -2,6 +2,7 @@
 import json
 import shutil
 import subprocess
+import time
 
 from . import jobs
 
@@ -16,11 +17,12 @@ def require_ffmpeg():
             raise MediaError(f"{tool} not found on PATH. Install FFmpeg (see README).")
 
 
-def run(cmd, log=None):
+def run(cmd, log=None, timeout=None):
     if log:
         log("$ " + " ".join(str(c) for c in cmd)[:400])
     p = subprocess.Popen([str(c) for c in cmd], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                          stdin=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace")
+    started = time.time()
     while True:  # poll so a deleted job can kill its FFmpeg process instead of waiting for it
         try:
             out, err = p.communicate(timeout=0.5)
@@ -29,14 +31,19 @@ def run(cmd, log=None):
             if jobs.cancel_requested():
                 p.kill()
                 p.communicate()
-                raise jobs.Cancelled()
+                raise jobs.Cancelled() from None
+            if timeout and time.time() - started > timeout:
+                p.kill()
+                p.communicate()
+                raise MediaError(f"{cmd[0]} took longer than {timeout // 60} minutes and was stopped "
+                                 "(the download may have stalled).") from None
     if p.returncode != 0:
         raise MediaError(f"Command failed: {cmd[0]}\n{err[-2500:]}")
     return out
 
 
-def ffmpeg(args, log=None):
-    return run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", *args], log)
+def ffmpeg(args, log=None, timeout=None):
+    return run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", *args], log, timeout)
 
 
 def probe(path):

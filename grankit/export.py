@@ -4,8 +4,10 @@ Never included: .env (your API keys), the Python virtual environment, downloaded
 work files and the Whisper model (these are re-created on the other computer when needed).
 """
 import json
+import re
 import time
 import zipfile
+from pathlib import Path
 
 from . import config, jobs
 
@@ -61,3 +63,28 @@ def sizes():
         if config.OUTPUTS_DIR.exists() else []
     return {"projects": total(projects), "projects_count": len(done_ids),
             "music": total(config.MUSIC_DIR.glob("*")), "backgrounds": total(config.BACKGROUNDS_DIR.glob("*"))}
+
+
+def approved():
+    """Zip of every approved clip plus a captions.txt with each title, caption and hashtags."""
+    items = []
+    for j in jobs.all_jobs():
+        for i, o in enumerate(j["outputs"]):
+            if o.get("review") == "approved":
+                f = config.OUTPUTS_DIR / j["id"] / Path(o["file"]).name
+                if f.exists():
+                    items.append((j, i, o, f))
+    if not items:
+        return None
+    out_dir = config.DATA_DIR / "exports"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    path = out_dir / f"GrankIT-approved-{time.strftime('%Y-%m-%d')}.zip"
+    lines = []
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_STORED) as z:  # mp4s are already compressed
+        for n, (j, i, o, f) in enumerate(items, 1):
+            name = f"{n:02d}_{re.sub(r'[^A-Za-z0-9]+', '_', o['title'])[:40].strip('_') or 'clip'}.mp4"
+            z.write(f, name)
+            lines.append(f"{name}\n  {o['title']}\n  {o.get('description', '')} {' '.join(o.get('hashtags') or [])}"
+                         + (f"\n  Source: {o['source_link']}" if o.get("source_link") else "") + "\n")
+        z.writestr("captions.txt", "\n".join(lines))
+    return path

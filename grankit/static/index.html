@@ -20,7 +20,7 @@
   .job { border: 1px solid #ccc; padding: 10px; margin: 10px 0; }
   .bar { height: 8px; background: #eee; margin: 6px 0; } .bar div { height: 100%; background: #1a6; }
   .clips { display: flex; flex-wrap: wrap; gap: 12px; }
-  .clip { width: 250px; border: 1px solid #ddd; padding: 8px; font-size: 13px; }
+  .clip { width: 250px; border: 1px solid #ddd; padding: 8px; font-size: 13px; overflow-wrap: anywhere; }
   .clip video { width: 100%; max-height: 420px; background: #000; }
   .score { font-weight: bold; color: #1a6; } details { font-size: 12px; }
   .modes { margin: 12px 0 4px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -30,6 +30,13 @@
   .note { background: #eef8f2; border: 1px solid #b7e1c8; padding: 8px; font-size: 13px; margin: 8px 0; }
   .free-only { display: none; } body.free .free-only { display: block; } body.free span.free-only { display: inline; }
   body.free .ai-only { display: none; }
+  .stream-only { display: none; } body.stream .stream-only { display: block; }
+  body.stream label.stream-only, body.stream span.stream-only { display: inline-block; }
+  body.stream .video-only { display: none; }
+  .clip.approved { border: 2px solid #1a6; } .clip.rejected { opacity: .45; }
+  .rev button { padding: 3px 8px; margin: 4px 4px 0 0; cursor: pointer; }
+  .rev .badge { font-weight: bold; } .tag { background: #eef; padding: 1px 6px; border-radius: 8px; font-size: 12px; }
+  body.only-pending .clip:not(.pending), body.only-approved .clip:not(.approved) { display: none; }
   pre { white-space: pre-wrap; font-size: 11px; background: #f6f6f6; padding: 6px; max-height: 200px; overflow: auto; }
 </style>
 </head>
@@ -53,17 +60,52 @@
 <!-- ================= CLIPPING ================= -->
 <form id="clipForm">
   <input type="hidden" name="picker" value="ai">
+  <input type="hidden" name="source_kind" value="video">
+  <div class="modes">
+    <b>Source:</b>
+    <button type="button" id="src-video" class="on" onclick="setSource('video')">Long video (talking, podcasts)</button>
+    <button type="button" id="src-stream" onclick="setSource('stream')">Stream (picked by chat + viewer clips)</button>
+  </div>
+  <div class="note stream-only"><b>Stream moments:</b> moments are picked by how the audience reacted, not by what
+    the streamer says. The clips viewers made and watched most, and the spots where chat suddenly runs 3x or more
+    its normal rate, choose the shortlist for free. Loudness and the transcript only break ties.
+    <span class="ai-only">Claude then judges just that shortlist, which uses far fewer tokens than reading the
+    whole stream.</span> Cuts are 10–15 s: they start just before the moment and end right after the payoff.
+    Nothing is posted: approve or reject each clip below.</div>
   <div class="note free-only"><b>Free mode:</b> clips are picked on your computer. Every possible moment gets
     scored on loudness, speaking pace, hook phrases, emotional words, whether it's a complete thought, and your
     topic. Titles, hooks, captions and hashtags come from the transcript. Manual ranges still work too.</div>
   <fieldset><legend>Source</legend>
-    <input class="wide" type="url" name="url" placeholder="Paste a YouTube link (or any yt-dlp supported URL)">
+    <input class="wide" type="text" name="url" id="srcUrl" placeholder="Paste a YouTube link (or any yt-dlp supported URL)">
     <div style="margin-top:6px">…or upload a video file: <input type="file" name="file" accept="video/*"></div>
+  </fieldset>
+  <fieldset class="stream-only"><legend>Stream signals</legend>
+    <div id="streamStatus" class="muted"></div>
+    <div style="margin-top:6px">Chat file (optional): <input type="file" name="chat_file" accept=".json,.txt,.log">
+      <span class="muted">a TwitchDownloader chat export (JSON), a yt-dlp YouTube live_chat file, or a text log with [h:mm:ss]
+      times. Needed for a video that isn't a Twitch or YouTube replay.</span></div>
+    <label>Start each cut <input type="number" name="lead" value="12" min="0" max="60" step="0.5"> s before chat
+      reacts</label>
+    <label>and end <input type="number" name="tail" value="2.5" min="0" max="30" step="0.5"> s into it</label>
+    <div class="muted">Chat reacts 3–10 s after a moment (stream delay plus typing). Tune these once on a few
+      real streams.</div>
+    <details style="margin-top:8px" ontoggle="this.open && loadStreamers()"><summary><b>Streamer list</b>
+      (check each one's newest replay)</summary>
+      <textarea name="streamers" rows="3" placeholder="one channel name per line"></textarea>
+      <label><input type="checkbox" name="auto_check" value="1"> Check automatically once a day while GrankIT
+        is running</label>
+      <br><button type="button" onclick="streamerAction('save')">Save list</button>
+      <button type="button" onclick="streamerAction('check')">Check newest streams now</button>
+      <span class="muted" id="streamerMsg"></span>
+      <div class="muted">Each new replay is clipped with the settings on this form (they're saved with the list).
+        Twitch deletes replays after a while, so check daily, right after streams. Pick streamers whose clipping
+        programs allow reposting.</div>
+    </details>
   </fieldset>
   <fieldset><legend>Clips</legend>
     <label>Number of clips <input type="number" name="num_clips" value="5" min="1" max="20"></label>
-    <label>Clip length: min <input type="number" name="min_len" value="20" min="5"> s</label>
-    <label>max <input type="number" name="max_len" value="60" min="10"> s</label>
+    <label class="video-only">Clip length: min <input type="number" name="min_len" value="20" min="5"> s</label>
+    <label class="video-only">max <input type="number" name="max_len" value="60" min="10"> s</label>
     <label>Aspect ratio <select name="aspect" class="aspects"></select></label>
     <label>Reframing
       <select name="reframe">
@@ -71,9 +113,9 @@
         <option value="center">Center crop</option>
         <option value="fit">Fit whole frame (blurred background)</option>
       </select></label>
-    <br>
-    <label>Find moments about (optional) <input type="text" name="topic" size="40" placeholder="e.g. money advice, funny moments"></label>
-    <label>Only search between <input type="text" name="range_start" size="7" placeholder="0:00"> and
+    <br class="video-only">
+    <label class="video-only">Find moments about (optional) <input type="text" name="topic" size="40" placeholder="e.g. money advice, funny moments"></label>
+    <label class="video-only">Only search between <input type="text" name="range_start" size="7" placeholder="0:00"> and
       <input type="text" name="range_end" size="7" placeholder="end"></label>
   </fieldset>
   <fieldset><legend>Captions</legend>
@@ -84,9 +126,10 @@
   <fieldset><legend>Effects</legend>
     <label>Effects <select name="effects_level" class="fxsel"></select></label>
     <label>Punchline emoji <select name="ending_emoji" class="endsel"></select></label>
-    <label><input type="checkbox" name="jumpcuts" value="1" checked> Cut out pauses (fast jump cuts)</label>
+    <label><input type="checkbox" name="jumpcuts" value="1"> Cut out pauses (jump cuts; never used on IRL clips)</label>
     <label>Layout <select name="layout" id="layoutSel">
       <option value="full">Full frame</option>
+      <option value="facecam">Facecam focus: streamer's face big on top, gameplay below (streams)</option>
       <option value="split" id="splitOpt">Split screen: clip on top, your background footage below</option></select></label>
     <div class="muted" id="bgHint"></div>
     <div class="muted">Edit style: bright warm color grade, a few punch-in zooms on the strongest moments, glow flashes
@@ -107,7 +150,7 @@
         Files are kept in <code class="mdir"></code>.</div>
     </details>
   </fieldset>
-  <fieldset><legend>Manual mode (optional — skips AI picking)</legend>
+  <fieldset class="video-only"><legend>Manual mode (optional — skips AI picking)</legend>
     <input class="wide" type="text" name="manual_ranges" placeholder="e.g. 1:20-2:05, 10:00-10:45">
   </fieldset>
   <button class="go" type="submit">Get clips</button> <span class="err" id="clipErr"></span>
@@ -180,6 +223,14 @@
 </details>
 
 <h2>Your projects</h2>
+<div class="modes">
+  <b>Review:</b>
+  <button type="button" id="rv-all" class="on" onclick="reviewFilter('all')">Show all clips</button>
+  <button type="button" id="rv-pending" onclick="reviewFilter('pending')">Waiting for review</button>
+  <button type="button" id="rv-approved" onclick="reviewFilter('approved')">Approved</button>
+  <a href="/api/approved" onclick="return checkApproved(event)">⬇ Download approved clips (zip with captions)</a>
+  <span class="muted">Nothing posts by itself: approve the clips you want, then upload the zip to your scheduler.</span>
+</div>
 <div id="jobs"></div>
 
 <script>
@@ -214,6 +265,58 @@ function setMode(m) {
   if (ill.disabled && vm.value === 'illustrated') vm.value = 'text';
   $('#clipForm .go').textContent = m === 'free' ? 'Get clips (free)' : 'Get clips';
   $('#genForm .go').textContent = m === 'free' ? 'Make video from my script' : 'Generate video';
+}
+const URL_PH = { video: 'Paste a YouTube link (or any yt-dlp supported URL)',
+  stream: 'Twitch or YouTube replay link (twitch.tv/videos/…, youtube.com/watch?v=…), a Twitch channel name, or a YouTube channel (youtube.com/@name) for its newest stream' };
+function setSource(k) {
+  const f = $('#clipForm');
+  f.source_kind.value = k;
+  document.body.classList.toggle('stream', k === 'stream');
+  $('#src-video').className = k === 'video' ? 'on' : '';
+  $('#src-stream').className = k === 'stream' ? 'on' : '';
+  $('#srcUrl').placeholder = URL_PH[k];
+  if (k === 'stream') {
+    f.reframe.value = 'fit';      // used when a clip has no facecam
+    f.layout.value = 'facecam';   // streams are about the streamer's reaction
+    f.jumpcuts.checked = false;   // don't cut action out of a 10-15 s moment
+  } else {
+    f.reframe.value = 'auto';
+    if (f.layout.value === 'facecam') f.layout.value = 'full';
+  }
+  localStorage.setItem('grankit-source', k);
+}
+async function loadStreamers() {
+  const d = await (await fetch('/api/streamers')).json();
+  const f = $('#clipForm');
+  f.streamers.value = d.streamers.join('\n'); f.auto_check.checked = d.auto;
+  $('#streamerMsg').textContent = d.last_check ? 'Last checked ' + new Date(d.last_check * 1000).toLocaleString() : '';
+}
+async function streamerAction(what) {
+  const fd = new FormData($('#clipForm')); fd.delete('file'); fd.delete('chat_file');
+  $('#streamerMsg').textContent = what === 'check' ? 'Checking…' : 'Saving…';
+  const r = await fetch(what === 'check' ? '/api/streamers/check' : '/api/streamers', { method: 'POST', body: fd });
+  const j = await r.json();
+  if (!r.ok) { $('#streamerMsg').textContent = j.detail || 'Error'; return; }
+  if (what === 'save') { $('#streamerMsg').textContent = `Saved ${j.streamers.length} streamer(s).`; return; }
+  $('#streamerMsg').textContent = j.report.length
+    ? j.report.map(x => `${x.streamer}: ${x.status}`).join(' · ') : 'Your list is empty.';
+  refresh();
+}
+async function review(id, i, state) {
+  const r = await fetch(`/api/jobs/${id}/outputs/${i}/review`, { method: 'POST',
+    headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ state }) });
+  if (!r.ok) { alert('Could not save the review.'); return; }
+  delete rendered[id]; refresh();
+}
+function reviewFilter(k) {
+  document.body.classList.toggle('only-pending', k === 'pending');
+  document.body.classList.toggle('only-approved', k === 'approved');
+  ['all', 'pending', 'approved'].forEach(x => $('#rv-' + x).className = x === k ? 'on' : '');
+}
+let lastList = [];
+function checkApproved(e) {
+  if (lastList.some(j => j.outputs.some(o => o.review === 'approved'))) return true;
+  e.preventDefault(); alert('No approved clips yet. Approve clips in your projects first.'); return false;
 }
 function mode() { return document.body.classList.contains('free') ? 'free' : 'ai'; }
 
@@ -296,6 +399,13 @@ async function loadOptions() {
   fill('#styles', Object.fromEntries(Object.keys(o.styles).map(k => [k, k.replace('_', ' ')])));
   fill('#voices', o.voices);
   $('#status').textContent = `Model: ${o.model} · Whisper: ${o.whisper_model}`;
+  $('#streamStatus').innerHTML = [
+    o.twitch_api ? '✅ Twitch API connected: newest replays, channel names and viewer clips work.'
+      : '⚠️ No Twitch API keys: add TWITCH_CLIENT_ID and TWITCH_CLIENT_SECRET to <code>.env</code> (free, dev.twitch.tv) for viewer clips and channel names.',
+    o.chat_cli ? '✅ TwitchDownloaderCLI found: chat replays download automatically.'
+      : '⚠️ TwitchDownloaderCLI not found: install it for automatic chat replays, or upload a chat file below.'
+  ].map(x => `<div>${x}</div>`).join('');
+  setSource(localStorage.getItem('grankit-source') || 'video');
   const w = [];
   if (!o.ffmpeg) w.push('FFmpeg not found on PATH — nothing can render until you install it.');
   hasKey = o.claude_key;
@@ -356,10 +466,11 @@ function copy(text) { navigator.clipboard.writeText(text); }
 const rendered = {};
 async function refresh() {
   const list = await (await fetch('/api/jobs')).json();
+  lastList = list;
   const box = $('#jobs');
   if (!list.length) { box.innerHTML = '<p class="muted">Nothing yet.</p>'; return; }
   for (const j of list) {
-    const key = j.id + j.status + j.outputs.length + j.progress + j.message;
+    const key = j.id + j.status + j.outputs.length + j.progress + j.message + j.outputs.map(o => o.review || '').join();
     if (rendered[j.id] === key) continue;
     rendered[j.id] = key;
     let el = document.getElementById('job-' + j.id);
@@ -367,17 +478,19 @@ async function refresh() {
     const p = j.params;
     const title = j.type === 'clip' ? (j.source_title || p.url || p.upload_name) : (j.script_title || p.prompt);
     el.innerHTML = `
-      <b>${j.type === 'clip' ? '✂️ Clips' : '🎬 Generated'}:</b> ${esc(title)}
+      <b>${j.type !== 'clip' ? '🎬 Generated' : p.source_kind === 'stream' ? '📺 Stream moments' : '✂️ Clips'}:</b> ${esc(title)}
       <span class="muted"> · ${new Date(j.created * 1000).toLocaleString()} · ${j.status}</span>
       <button style="float:right" onclick="del('${j.id}', ${j.status === 'running' || j.status === 'queued'})">${j.status === 'running' || j.status === 'queued' ? 'Stop &amp; delete' : 'Delete'}</button>
       ${j.status === 'running' || j.status === 'queued' ? `<div class="bar"><div style="width:${Math.round(j.progress * 100)}%"></div></div>
         <div class="muted">${esc(j.message)}</div>` : ''}
       ${j.error ? `<div class="err">${esc(j.error)}</div>` : ''}
-      <div class="clips">${j.outputs.map(o => `
-        <div class="clip">
+      <div class="clips">${j.outputs.map((o, i) => `
+        <div class="clip ${o.review || 'pending'}">
           <video src="${o.file}" poster="${o.thumb}" controls preload="none"></video>
           <div><b>${esc(o.title)}</b></div>
-          ${o.score != null ? `<div>Virality score: <span class="score">${o.score}</span>/100</div>` : ''}
+          ${o.score != null ? `<div>${o.audience ? 'Score' : 'Virality score'}: <span class="score">${o.score}</span>/100
+             ${o.reaction ? `<span class="tag">${esc(o.reaction)}</span>` : ''}</div>` : ''}
+          ${o.audience ? `<div class="muted">${esc(o.audience)}</div>` : ''}
           ${o.range ? `<div class="muted">${o.range} (${o.duration}s)</div>` : `<div class="muted">${o.duration}s</div>`}
           ${o.hook ? `<div><i>Hook:</i> ${esc(o.hook)}</div>` : ''}
           ${o.description ? `<div>${esc(o.description)} ${esc((o.hashtags || []).join(' '))}
@@ -385,6 +498,13 @@ async function refresh() {
           ${o.reason ? `<details><summary>Why this clip</summary>${esc(o.reason)}</details>` : ''}
           ${o.script ? `<details><summary>Script</summary><pre>${esc(o.script)}</pre></details>` : ''}
           <a href="${o.file}" download>⬇ Download MP4</a>
+          ${o.source_link ? ` · <a href="${esc(o.source_link)}" target="_blank" rel="noopener">Watch in stream</a>` : ''}
+          ${o.viewer_clip ? ` · <a href="${esc(o.viewer_clip)}" target="_blank" rel="noopener">Viewer clip</a>` : ''}
+          ${j.type === 'clip' ? `<div class="rev"><span class="badge">${
+              {approved: '✅ Approved', rejected: '❌ Rejected'}[o.review] || '⏳ Waiting for review'}</span><br>
+            ${o.review !== 'approved' ? `<button onclick="review('${j.id}', ${i}, 'approved')">Approve</button>` : ''}
+            ${o.review !== 'rejected' ? `<button onclick="review('${j.id}', ${i}, 'rejected')">Reject</button>` : ''}
+            ${o.review && o.review !== 'pending' ? `<button onclick="review('${j.id}', ${i}, 'pending')">Undo</button>` : ''}</div>` : ''}
         </div>`).join('')}</div>
       <details ontoggle="this.open && showLog('${j.id}')"><summary>Log</summary><pre id="log-${j.id}"></pre></details>`;
   }

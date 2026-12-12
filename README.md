@@ -33,6 +33,29 @@ The first clipping job also downloads the Whisper speech model (about 500 MB for
 - **Manual mode**: type time ranges such as `1:20-2:05, 10:00-10:45`. This needs no API key.
 - Each clip comes with a virality score, title, hook, the reason it was chosen, a caption with hashtags, and an MP4 download. `transcript.txt` and `clips.json` are saved next to the clips.
 
+**Stream moments (Twitch)**
+- Choose *Source: Stream* on the clipping tab. Paste a Twitch replay link, or a channel name to use its newest replay.
+- Moments are picked by how the audience reacted, not by what the streamer says. The signals, strongest first:
+  - the viewer clips made from that replay, weighted by view count
+  - chat spikes: chat suddenly running 3x or more its own normal rate
+  - the reaction type in chat: funny (KEKW, LUL), hype (W, POG), fail (L, ???, F) or scary (monkaS), plus a bonus for "clip it" messages
+  - loudness and transcript hooks, as small tie-breakers only
+- **Facecam focus** layout (the default for streams): the streamer's face fills the top two-thirds, the gameplay sits below, and captions sit on the line between them. The facecam is found automatically in every clip (OpenCV's YuNet face detector, downloaded once). When the camera fills the whole frame it follows the face full screen, and with no face it shows the whole frame.
+- Cuts are 10–15 s: each starts 12 s before chat reacts and ends 2.5 s into the reaction. You can tune both on the form.
+- Only the audio around shortlisted moments, and the video of the final cuts, is downloaded. A 6-hour replay is never downloaded whole.
+- AI mode sends Claude only the shortlist (about a minute of transcript around each moment, plus a one-line chat summary), not the whole stream.
+- The reaction type picks the edit: 😂 ending for funny moments, 🔥 and extra punch-ins for hype, 💀 for fails, 😱 for scares.
+- **Signals need setup**:
+  - Viewer clips and channel names need your own free Twitch developer app. Create it at dev.twitch.tv/console, then add `TWITCH_CLIENT_ID` and `TWITCH_CLIENT_SECRET` to `.env`.
+  - Chat replays download automatically with [TwitchDownloaderCLI](https://github.com/lay295/TwitchDownloader/releases), if it is on your PATH. It uses Twitch's unofficial web API, so it can break when Twitch changes things. You can also upload a chat file yourself.
+  - Any other video works too if you upload its chat log.
+- **Streamer list**: save channel names, then click *Check newest streams now*. Each replay that hasn't been clipped yet is queued with the form's settings. With *Check automatically* on, GrankIT checks once a day while it's running. Twitch deletes replays after a while, so check soon after streams.
+
+**Review before posting**
+- Every clip has **Approve** / **Reject** buttons. Filter by *Waiting for review* or *Approved*.
+- *Download approved clips* gives one zip with the clips and a `captions.txt` (titles, captions, hashtags, and a link to the moment in the stream). Upload it through your scheduler. GrankIT never posts anything itself.
+- Reposted clips need real editing (a hook, context, effects) to meet YouTube's reused-content rules, and permission from the streamer helps with copyright. Prefer streamers with clipping programs.
+
 **Generation**
 - Prompt, length (10–180 s), aspect ratio
 - Visual types: **AI illustrations** (Claude draws each scene as vector art), **Stock footage** (Pexels, needs a free key), **Animated text** on gradients
@@ -76,6 +99,8 @@ Everything is saved in `data/outputs/<project-id>/`. Deleting a project that is 
 | `WHISPER_MODEL` | `tiny`, `base`, `small`, `medium` or `large-v3`. Larger is more accurate and slower |
 | `WHISPER_DEVICE` | `auto`, `cpu` or `cuda` (an NVIDIA GPU makes transcription much faster) |
 | `PEXELS_API_KEY` | Enables stock footage (free at pexels.com/api) |
+| `TWITCH_CLIENT_ID` / `TWITCH_CLIENT_SECRET` | Your Twitch developer app, for stream moments: newest replays and viewer clips |
+| `TWITCHDOWNLOADER_CLI` | Name or full path of TwitchDownloaderCLI, for chat replays |
 | `CAPTION_FONT` | Any installed font, for example `Montserrat ExtraBold` or `Impact` |
 
 ## Troubleshooting

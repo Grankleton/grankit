@@ -3,12 +3,12 @@ import shutil
 import uuid
 from pathlib import Path
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import captions, clipper, config, effects, export, generator, jobs, music
+from . import captions, clipper, config, effects, export, generator, jobs, music, stream, streamers, twitch, youtube
 
 app = FastAPI(title="GrankIT")
 jobs.load()
@@ -39,43 +39,122 @@ def options():
         "backgrounds_dir": str(config.BACKGROUNDS_DIR),
         "music": [t.name for t in music.tracks()], "music_dir": str(config.MUSIC_DIR),
         "ending_emojis": effects.ENDING_EMOJIS,
+        "twitch_api": twitch.has_api(), "chat_cli": bool(twitch.chat_cli()),
     }
 
 
-@app.post("/api/clip")
-async def create_clip_job(
-    url: str = Form(""), file: UploadFile | None = File(None),
-    num_clips: int = Form(5), min_len: float = Form(20), max_len: float = Form(60),
-    aspect: str = Form("9:16"), reframe: str = Form("auto"), caption_style: str = Form("bold_yellow"),
-    caption_pos: str = Form("lower"), topic: str = Form(""), language: str = Form(""),
-    range_start: str = Form(""), range_end: str = Form(""), manual_ranges: str = Form(""),
-    picker: str = Form("ai"), effects_level: str = Form("off"), layout: str = Form("full"),
-    jumpcuts: str = Form(""), music_choice: str = Form("none"), music_volume: int = Form(60),
-    ending_emoji: str = Form("auto"),
-):
-    params = dict(url=url.strip(), num_clips=max(1, min(20, num_clips)), min_len=min_len,
-                  max_len=max(max_len, min_len + 5), aspect=aspect if aspect in config.ASPECTS else "9:16",
-                  reframe=reframe, caption_style=caption_style, caption_pos=caption_pos, topic=topic.strip(),
-                  language=language.strip(), range_start=range_start, range_end=range_end,
-                  manual_ranges=manual_ranges.strip(), picker="free" if picker == "free" else "ai",
-                  effects=effects_level if effects_level in effects.LEVELS else "off",
-                  layout="split" if layout == "split" else "full", jumpcuts=jumpcuts in ("1", "on", "true"),
-                  music=music_choice, music_volume=max(0, min(100, music_volume)),
-                  ending_emoji=ending_emoji if ending_emoji in effects.ENDING_EMOJIS else "auto")
-    if file is not None and file.filename:
-        dest = config.SOURCES_DIR / f"up_{uuid.uuid4().hex[:8]}{Path(file.filename).suffix or '.mp4'}"
-        with open(dest, "wb") as f:
-            shutil.copyfileobj(file.file, f, length=4 * 1024 * 1024)
-        params.update(upload_path=str(dest), upload_name=file.filename, url="")
-    elif not params["url"]:
-        raise HTTPException(400, "Paste a YouTube/video link or upload a file.")
+def _num(form, key, default, cast=float):
     try:
-        clipper.parse_manual_ranges(params["manual_ranges"])
-    except ValueError as e:
-        raise HTTPException(400, str(e)) from e
-    if not config.ANTHROPIC_API_KEY:
-        params["picker"] = "free"  # no key: pick clips on this computer instead of failing
+        return cast(form.get(key) or default)
+    except (TypeError, ValueError):
+        return default
+
+
+def _clip_params(form):
+    """Sanitised clip/stream settings from the clip form (also saved for automatic streamer checks)."""
+    f = lambda k, d="": str(form.get(k) or d).strip()  # noqa: E731
+    min_len = _num(form, "min_len", 20)
+    effects_level, emoji = f("effects_level", "off"), f("ending_emoji", "auto")
+    return dict(
+        url=f("url"), num_clips=max(1, min(20, _num(form, "num_clips", 5, int))), min_len=min_len,
+        max_len=max(_num(form, "max_len", 60), min_len + 5),
+        aspect=f("aspect") if f("aspect") in config.ASPECTS else "9:16",
+        reframe=f("reframe", "auto"), caption_style=f("caption_style", "bold_yellow"),
+        caption_pos=f("caption_pos", "lower"), topic=f("topic"), language=f("language"),
+        range_start=f("range_start"), range_end=f("range_end"), manual_ranges=f("manual_ranges"),
+        picker="ai" if f("picker") == "ai" and config.ANTHROPIC_API_KEY else "free",
+        effects=effects_level if effects_level in effects.LEVELS else "off",
+        layout=f("layout") if f("layout") in ("split", "facecam") else "full", jumpcuts=f("jumpcuts") in ("1", "on", "true"),
+        music=f("music_choice", "none"), music_volume=max(0, min(100, _num(form, "music_volume", 60, int))),
+        ending_emoji=emoji if emoji in effects.ENDING_EMOJIS else "auto",
+        source_kind="stream" if f("source_kind") == "stream" else "video",
+        lead=max(0.0, min(60.0, _num(form, "lead", 12))), tail=max(0.0, min(30.0, _num(form, "tail", 2.5))),
+    )
+
+
+def _save_upload(file, prefix, default_ext):
+    dest = config.SOURCES_DIR / f"{prefix}_{uuid.uuid4().hex[:8]}{Path(file.filename).suffix or default_ext}"
+    with open(dest, "wb") as out:
+        shutil.copyfileobj(file.file, out, length=4 * 1024 * 1024)
+    return dest
+
+
+def _submit_clip(params):
+    if params["source_kind"] == "stream":
+        return jobs.submit("clip", params, stream.run)
     return jobs.submit("clip", params, clipper.run)
+
+
+@app.post("/api/clip")
+async def create_clip_job(request: Request):
+    form = await request.form()
+    params = _clip_params(form)
+    file, chat = form.get("file"), form.get("chat_file")
+    has_file = getattr(file, "filename", "")
+    if params["source_kind"] == "stream":
+        if not params["url"] and not has_file:
+            raise HTTPException(400, "Paste a Twitch or YouTube replay link or channel, or upload the stream's video.")
+        yt = youtube.is_youtube(params["url"])
+        if params["url"] and not yt and not twitch.parse_source(params["url"]) and not getattr(chat, "filename", ""):
+            raise HTTPException(400, "For a non-Twitch video, also upload its chat file so moments can be found.")
+        if not params["url"] and not getattr(chat, "filename", ""):
+            raise HTTPException(400, "For an uploaded stream video, also upload its chat file.")
+        tw = twitch.parse_source(params["url"]) if params["url"] and not yt else None
+        if tw and tw[0] == "channel" and not twitch.has_api():
+            raise HTTPException(400, "A channel name needs TWITCH_CLIENT_ID and TWITCH_CLIENT_SECRET in .env "
+                                     "(free at dev.twitch.tv). Or paste the replay's link instead.")
+        if tw and not twitch.has_api() and not twitch.chat_cli() and not getattr(chat, "filename", ""):
+            raise HTTPException(400, stream._no_signal({"id": tw[1]}))
+    else:
+        if not params["url"] and not has_file:
+            raise HTTPException(400, "Paste a YouTube/video link or upload a file.")
+        try:
+            clipper.parse_manual_ranges(params["manual_ranges"])
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+    if has_file:
+        dest = _save_upload(file, "up", ".mp4")
+        params.update(upload_path=str(dest), upload_name=file.filename, url="")
+    if params["source_kind"] == "stream" and getattr(chat, "filename", ""):
+        params["chat_path"] = str(_save_upload(chat, "chat", ".json"))
+    return _submit_clip(params)
+
+
+# --------------------------------------------------------------------------- streamer list
+
+@app.get("/api/streamers")
+def get_streamers():
+    d = streamers.load()
+    return {"streamers": d["streamers"], "auto": d["auto"], "last_check": d["last_check"],
+            "has_settings": bool(d["settings"])}
+
+
+def _settings_from(form):
+    settings = _clip_params(form)
+    settings.update(source_kind="stream", url="")
+    return settings
+
+
+@app.post("/api/streamers")
+async def save_streamers(request: Request):
+    form = await request.form()
+    d = streamers.update(streamers.parse_list(str(form.get("streamers") or "")),
+                         str(form.get("auto_check") or "") in ("1", "on", "true"), _settings_from(form))
+    return {"streamers": d["streamers"], "auto": d["auto"]}
+
+
+@app.post("/api/streamers/check")
+async def check_streamers(request: Request):
+    form = await request.form()
+    streamers.update(streamers.parse_list(str(form.get("streamers") or "")),
+                     str(form.get("auto_check") or "") in ("1", "on", "true"), _settings_from(form))
+    try:
+        return {"report": streamers.check(_submit_clip)}
+    except twitch.TwitchError as e:
+        raise HTTPException(400, str(e)) from e
+
+
+streamers.start_auto(_submit_clip)
 
 
 class GenerateReq(BaseModel):
@@ -154,6 +233,28 @@ def get_job(jid: str):
     if not j:
         raise HTTPException(404, "Not found")
     return j
+
+
+class ReviewReq(BaseModel):
+    state: str  # pending | approved | rejected
+
+
+@app.post("/api/jobs/{jid}/outputs/{index}/review")
+def review_clip(jid: str, index: int, req: ReviewReq):
+    if req.state not in jobs.REVIEW_STATES:
+        raise HTTPException(400, "state must be pending, approved or rejected")
+    if not jobs.set_review(jid, index, req.state):
+        raise HTTPException(404, "Not found")
+    return {"ok": True}
+
+
+@app.get("/api/approved")
+def approved_zip():
+    """All approved clips with their captions, ready to upload to your scheduler."""
+    path = export.approved()
+    if not path:
+        raise HTTPException(404, "No approved clips yet. Approve clips in your projects first.")
+    return FileResponse(path, media_type="application/zip", filename=path.name)
 
 
 @app.delete("/api/jobs/{jid}")

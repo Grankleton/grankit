@@ -96,6 +96,15 @@ def _emphasis(group):
     return best_i, (GREEN if c in _POS or best_i % 2 == 0 else YELLOW)
 
 
+def _at(position):
+    if isinstance(position, str) and position.startswith("at:"):
+        try:
+            return min(0.95, max(0.05, float(position[3:])))
+        except ValueError:
+            return None
+    return None
+
+
 def _build_edit(words, width, height, position, font, headlines=None):
     """Captions like viral edits: words appear one by one, the key word glows green/red/yellow."""
     p = PRESETS["edit_glow"]
@@ -103,6 +112,7 @@ def _build_edit(words, width, height, position, font, headlines=None):
     size = int(base * p["size"])
     marginv = {"lower": int(height * 0.25), "upper": int(height * 0.14)}.get(position, 0)
     align = {"lower": 2, "upper": 8}.get(position, 5)
+    at = _at(position)  # "at:0.66": centred on that height (e.g. the seam of a stacked layout)
     side = int(width * 0.12)
     style_line = (f"{font},{size},&H00FFFFFF,&H000000FF,&H00000000,&H00000000,-1,0,0,0,100,100,1,0,1,"
                   f"{max(2, int(base * p['outline_w']))},0,{align},{side},{side},{marginv},1")
@@ -120,7 +130,7 @@ def _build_edit(words, width, height, position, font, headlines=None):
         lines.append(f"Dialogue: 2,{_t(h['start'])},{_t(h['end'])},Head,,0,0,0,,{{\\fad(200,200)}}{_esc(h['text']).upper()}")
     hidden = "{\\1a&HFF&\\3a&HFF&}"
     # pin both layers to the same spot, otherwise libass pushes the glow layer out of the way
-    pos_y = {"lower": height - marginv, "upper": marginv}.get(position, height // 2)
+    pos_y = int(height * at) if at else {"lower": height - marginv, "upper": marginv}.get(position, height // 2)
     pin = f"{{\\an{align}\\pos({width // 2},{pos_y})}}"
     groups = _group(words, p["words"])
     for gi, g in enumerate(groups):
@@ -167,6 +177,8 @@ def build_ass(words, width, height, style="bold_yellow", position="lower", headl
     align = 8 if position == "upper" else 2
     if position == "middle":
         align, marginv = 5, 0
+    if _at(position):
+        align, marginv = 2, max(0, int(height * (1 - _at(position)) - size * 0.6))
     border_style = 3 if p.get("box") else 1
     lines = [
         "[Script Info]", "ScriptType: v4.00+", f"PlayResX: {width}", f"PlayResY: {height}",

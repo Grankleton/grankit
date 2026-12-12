@@ -112,9 +112,27 @@ def _remap(t, segs):
 
 def render_clip(src, info, start, end, out_path, transcript, aspect, mode, caption_style, caption_pos, job,
                 fx="off", layout="full", jumpcuts=False, music_choice="none", music_volume=60,
-                ending_emoji="auto"):
+                ending_emoji="auto", streamer=None):
     out_w, out_h = config.ASPECTS[aspect]
     dur = end - start
+    cam, irl, follow = None, False, None
+    if layout == "facecam":
+        # streams: the streamer's reaction fills most of the screen, the gameplay sits below it
+        cam_h = int(out_h * 0.64) // 2 * 2
+        cam = reframe.find_facecam(src, start, end, info["width"], info["height"], out_w / cam_h, log=job.log)
+        if cam is None:
+            mode, layout = "fit", "full"
+            job.log("Facecam layout skipped for this clip: showing the whole frame instead")
+        elif cam.get("full"):
+            irl = bool(cam.get("irl"))
+            mode, layout, cam = "follow", "full", None
+    if irl:
+        caption_pos = "at:0.66"  # under the streamer's face
+    if irl:
+        jumpcuts = False  # IRL: one continuous take, no jump cuts
+        if fx != "off":
+            fx = "irl"
+            job.log("IRL clip: louder audio, smooth wide camera that pans to whoever is talking, no jump cuts")
     bgs = background_videos() if layout == "split" else []
     if layout == "split" and not bgs:
         job.log(f"Split screen skipped: no videos in {config.BACKGROUNDS_DIR}")
@@ -122,14 +140,22 @@ def render_clip(src, info, start, end, out_path, transcript, aspect, mode, capti
     top_h = (out_h // 2) // 2 * 2 if split else out_h  # split: the clip fills the top half
 
     shots = None
-    if mode == "auto" and info["width"] / max(1, info["height"]) > out_w / top_h + 0.01:
+    words = words_between(transcript, start, end) if transcript else []
+    if mode == "follow":
+        # the streamer's face is the subject: a smooth crop that follows them (recognised by face)
+        follow = reframe.follow_streamer(src, start, end, info["width"], info["height"], out_w / top_h,
+                                         streamer, log=job.log, words=words)
+        mode = "auto"
+    if follow:
+        pass
+    elif mode == "auto" and not cam and info["width"] / max(1, info["height"]) > out_w / top_h + 0.01:
         shots = reframe.face_track(src, start, end, info["width"], info["height"],
                                    int(info["height"] * out_w / top_h), log=job.log)
         job.log(f"Face tracking: {len(shots)} camera position(s)")
-    vf = reframe.build_video_filter(mode, info["width"], info["height"], out_w, top_h, shots)
+    vf = (reframe.follow_filter(follow, out_w, top_h) if follow
+          else reframe.build_video_filter(mode, info["width"], info["height"], out_w, top_h, shots))
 
     # jump cuts: drop the pauses between phrases, then shift captions/effects onto the new timeline
-    words = words_between(transcript, start, end) if transcript else []
     segs = _keep_ranges(words, dur) if jumpcuts else None
     sel, cuts, out_dur = "", [], dur
     if segs:
@@ -144,7 +170,16 @@ def render_clip(src, info, start, end, out_path, transcript, aspect, mode, capti
     pick = f",select='{sel}',setpts=N/30/TB" if sel else ""
 
     inputs = ["-ss", f"{start:.3f}", "-to", f"{end:.3f}", "-i", src]
-    if split:
+    if cam:
+        game_h = out_h - cam_h
+        graph = [f"[0:v]fps=30,split[cam][game]",
+                 f"[cam]crop={cam['w']}:{cam['h']}:{cam['x']}:{cam['y']},scale={out_w}:{cam_h}:flags=lanczos,"
+                 f"unsharp=5:5:0.6,setsar=1[top]",
+                 f"[game]scale={out_w}:{game_h}:force_original_aspect_ratio=increase,crop={out_w}:{game_h},"
+                 f"setsar=1[bot]",
+                 f"[top][bot]vstack=inputs=2{pick}[base]"]
+        caption_pos = f"at:{cam_h / out_h:.3f}"  # captions sit on the seam, never over the face
+    elif split:
         bg = random.choice(bgs)
         bg_len = probe(bg)["duration"]
         bg_start = random.uniform(0, max(0.0, bg_len - out_dur - 1)) if bg_len > out_dur + 1 else 0.0

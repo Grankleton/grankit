@@ -123,6 +123,37 @@ def snap_to_words(segments, start, end, min_len, max_len):
     return round(s, 2), round(e + 0.25, 2)
 
 
+STREAM_SYSTEM = """You are an expert short-form editor who cuts livestream moments into viral TikTok / \
+YouTube Shorts clips. Chat spikes and viewer clips already showed which moments the audience reacted to; \
+your job is to judge that shortlist, trim each to the exact moment, and write the text. Good clips start \
+just before the moment (a little setup, no dead air) and end right after the payoff. Respond with JSON only."""
+
+
+def rank_stream_moments(cands, num_clips, min_len=10, max_len=15, log=None):
+    """cands: [{id, start, end, ctx_start, ctx_end, summary, transcript}] (absolute seconds).
+    Returns [{id, start, end, title, hook, reason, virality_score, description, hashtags}]."""
+    blocks = []
+    for c in cands:
+        blocks.append(f"""### Moment {c['id']}
+Audience: {c['summary']}
+Suggested cut: {c['start']:.1f}-{c['end']:.1f} (you may move it, staying inside {c['ctx_start']:.1f}-{c['ctx_end']:.1f})
+Transcript (format: [start-end seconds] text):
+{c['transcript'] or '(no speech: gameplay / reactions only)'}""")
+    user = "\n\n".join(blocks) + f"""
+
+Pick the {num_clips} best moments. Each cut must be {min_len}-{max_len} seconds long, start just before the
+moment and end right after the payoff. Chat usually reacts 3-10 seconds after the moment itself.
+Return JSON exactly like:
+{{"clips": [{{"id": 3, "start": 3712.0, "end": 3725.5, "title": "short catchy title (max 60 chars)",
+  "hook": "on-screen hook for the first seconds", "reason": "why this will perform",
+  "virality_score": 87, "description": "1-2 sentence social caption", "hashtags": ["#tag1", "#tag2", "#tag3"]}}]}}
+Sort by virality_score descending."""
+    if log:
+        log(f"Asking Claude to judge {len(cands)} shortlisted moments (about {len(user) // 4:,} tokens)")
+    data = _extract_json(ask(STREAM_SYSTEM, user, max_tokens=4000))
+    return data.get("clips", data if isinstance(data, list) else [])
+
+
 # --------------------------------------------------------------------------- generation
 
 SCRIPT_SYSTEM = """You write scripts for short, punchy faceless social videos (TikTok, Shorts, Reels). \

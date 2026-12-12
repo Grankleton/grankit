@@ -26,6 +26,11 @@ CLAUDE_MODEL = os.environ.get("CLAUDE_MODEL", "claude-sonnet-5-5")
 WHISPER_MODEL = os.environ.get("WHISPER_MODEL", "small")  # tiny/base/small/medium/large-v3
 WHISPER_DEVICE = os.environ.get("WHISPER_DEVICE", "auto")  # auto/cpu/cuda
 PEXELS_API_KEY = os.environ.get("PEXELS_API_KEY", "")      # optional, for stock-footage style
+# optional: your own Twitch developer app (dev.twitch.tv/console), for newest streams and viewer clips
+TWITCH_CLIENT_ID = os.environ.get("TWITCH_CLIENT_ID", "").strip()
+TWITCH_CLIENT_SECRET = os.environ.get("TWITCH_CLIENT_SECRET", "").strip()
+# optional: TwitchDownloaderCLI (github.com/lay295/TwitchDownloader), for downloading chat replays
+TWITCHDOWNLOADER_CLI = os.environ.get("TWITCHDOWNLOADER_CLI", "TwitchDownloaderCLI").strip()
 CAPTION_FONT = os.environ.get("CAPTION_FONT", "Arial")
 HOST = os.environ.get("HOST", "127.0.0.1")
 PORT = int(os.environ.get("PORT", "8000"))
