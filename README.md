@@ -33,14 +33,22 @@ The first clipping job also downloads the Whisper speech model (about 500 MB for
 - **Manual mode**: type time ranges such as `1:20-2:05, 10:00-10:45`. This needs no API key.
 - Each clip comes with a virality score, title, hook, the reason it was chosen, a caption with hashtags, and an MP4 download. `transcript.txt` and `clips.json` are saved next to the clips.
 
-**Stream moments (Twitch)**
-- Choose *Source: Stream* on the clipping tab. Paste a Twitch replay link, or a channel name to use its newest replay.
+**Stream moments (Twitch and YouTube)**
+- Choose *Source: Stream* on the clipping tab. Paste a Twitch replay link or channel name, or a YouTube live replay link or channel (`youtube.com/@name`), to use its newest replay. YouTube replays need their chat replay to still be available; some streams have it turned off.
 - Moments are picked by how the audience reacted, not by what the streamer says. The signals, strongest first:
   - the viewer clips made from that replay, weighted by view count
-  - chat spikes: chat suddenly running 3x or more its own normal rate
-  - the reaction type in chat: funny (KEKW, LUL), hype (W, POG), fail (L, ???, F) or scary (monkaS), plus a bonus for "clip it" messages
+  - chat spikes: chat suddenly running well above its own normal rate. The bar starts at 3x and lowers for very busy chats until enough moments are found.
+  - the reaction type in chat: funny (KEKW, LUL, 哈哈), hype (W, POG, 666), fail (L, ???, F) or scary (monkaS), plus a bonus for "clip it" messages
+  - the streamer's own reaction: moments where they're talking fast, loud or exclaiming rank higher, and moments where they barely speak rank lower
   - loudness and transcript hooks, as small tie-breakers only
-- **Facecam focus** layout (the default for streams): the streamer's face fills the top two-thirds, the gameplay sits below, and captions sit on the line between them. The facecam is found automatically in every clip (OpenCV's YuNet face detector, downloaded once). When the camera fills the whole frame it follows the face full screen, and with no face it shows the whole frame.
+- Moments with muted audio (Twitch mutes replays where copyrighted music played) are skipped. Each cut is shifted so the streamer's loudest moment lands near its end.
+- **Facecam focus** layout (the default for streams): the streamer's face fills the top two-thirds, the gameplay sits below, and captions sit on the line between them. The facecam is found automatically in every clip (OpenCV's YuNet face detector, downloaded once). With no face it shows the whole frame.
+- **IRL streams** (a moving camera, detected automatically) get a camera of their own:
+  - GrankIT learns the streamer's face from the first few clips (OpenCV's SFace recogniser, downloaded once) and frames them, never a passer-by.
+  - Shots are wide: the streamer's face takes about 15% of the frame, so the people and place around them stay in view.
+  - When someone else in the conversation talks (their mouth is moving while there's speech), the camera pans to them, then back to the streamer once they stop. If both fit in one shot, it frames them together.
+  - The camera ignores small wobbles and eases in and out of every move, with a speed limit. There are no jump cuts, shakes or flashes: each clip is one continuous take, with louder, evened-out audio and captions below the face.
+  - Moments where the streamer is on camera less than about half the time are swapped for reserve moments.
 - Cuts are 10–15 s: each starts 12 s before chat reacts and ends 2.5 s into the reaction. You can tune both on the form.
 - Only the audio around shortlisted moments, and the video of the final cuts, is downloaded. A 6-hour replay is never downloaded whole.
 - AI mode sends Claude only the shortlist (about a minute of transcript around each moment, plus a one-line chat summary), not the whole stream.
@@ -69,10 +77,11 @@ The first clipping job also downloads the Whisper speech model (about 500 MB for
 - Generation: you write the script (blank line between scenes, optional `# Title` first line and `[Headline]` at the start of a scene). Voice, visuals and captions are added for you.
 
 **Effects (both workflows)**
-- **Edit style**: bright warm grade, a few punch-in zooms on the strongest moments, glow flashes, motion-blur whips with a whoosh at each cut, and a punchline ending (golden grade, slow push-in, a boom and one big emoji: auto, 💀, 😂, 😱, 🤯, 🔥, 😭 or none).
-- **Edit style + extra hype**: more zooms, some camera shake and a progress bar.
+- **Edit style**: bright warm grade, a few smooth zoom accents on the strongest moments (they ease in and out, never snap), and a punchline ending (golden grade, slow push-in, a boom and one big emoji: auto, 💀, 😂, 😱, 🤯, 🔥, 😭 or none). With jump cuts on, each cut also gets a glow flash and a motion-blur whip.
+- **Edit style + extra hype**: more zoom accents and a progress bar.
+- IRL stream clips automatically use a calmer IRL edit (see *Stream moments*).
 - **Edit style captions**: words build up one by one in the middle, the key word glows green, red or yellow. There is also a big bouncy "Kids pop" caption style.
-- **Cut out pauses** (clips): removes dead air between phrases for fast jump cuts.
+- **Cut out pauses** (clips, off by default): removes dead air between phrases with jump cuts. Never used on IRL clips.
 - **Split screen** (clips): the clip on top, your own looping background footage below. Put videos in `data/backgrounds/`.
 
 **Music**
@@ -110,6 +119,8 @@ Everything is saved in `data/outputs/<project-id>/`. Deleting a project that is 
 - **Voice fails**: Edge TTS needs internet access. For an offline robot voice, run `pip install pyttsx3`.
 - **Slow transcription**: set `WHISPER_MODEL=base`, or use an NVIDIA GPU with `WHISPER_DEVICE=cuda`. With `auto`, GrankIT falls back to the CPU if the GPU's CUDA 12 libraries are missing.
 - **Emojis missing on the punchline**: install an emoji font (Linux: `sudo apt install fonts-noto-color-emoji`; Windows and macOS have one built in).
+- **YouTube stream moments are slow** (about 2 minutes per moment, plus about 3 minutes per stream hour for the chat, the first time): yt-dlp is throttled without a JavaScript runtime. Installing [Deno](https://deno.com) usually speeds it up.
+- **"This YouTube video has no live chat replay"**: the stream had chat replay turned off, so there's nothing to find moments from. Pick another stream, or upload a chat file.
 - Each project has a **Log** section with the exact error.
 
 Only download videos you have the rights to use.
