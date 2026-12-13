@@ -467,7 +467,7 @@ def _scan_people(video, start, end, ref, fps=10):
 
 
 def follow_streamer(video, start, end, src_w, src_h, aspect, ref=None, log=None, words=None, step=0.1):
-    """A smooth 'camera operator': a wide shot centred on the streamer that pans to whoever is talking.
+    """A smooth "camera operator": a wide shot centred on the streamer that cuts to whoever is talking.
 
     aspect: output width/height. words: [{start, end}] in clip time (when someone is talking).
     Returns {"w", "h", "track": [(t, x, y)], "visible", "switches"} or None (no face found).
@@ -502,7 +502,10 @@ def follow_streamer(video, start, end, src_w, src_h, aspect, ref=None, log=None,
     subject = [None] * n
     near = [pp is main or (len(pp["obs"]) >= 5 and sorted(o[2] for o in pp["obs"].values())[len(pp["obs"]) // 2] >= fw * 0.5)
             for pp in people]
-    cur, held, lead, lead_who = main, 0.0, 0, None
+    # cuts happen where the new speaker *started* talking (decisions are backdated), and never sooner
+    # than 1.5 s after the last cut
+    events, cur, last_cut = [(0, main)], main, 0
+    lead, lead_who, lead_from, quiet_from = 0, None, 0, None
     for w0 in range(0, n, win):
         idx = range(w0, min(n, w0 + win))
         scores = {}
@@ -511,23 +514,33 @@ def follow_streamer(video, start, end, src_w, src_h, aspect, ref=None, log=None,
                 m = [pp["obs"][i][3] for i in idx if i in pp["obs"] and pp["obs"][i][3] is not None]
                 if len(m) >= 3 and near[pi]:
                     scores[pi] = float(np.mean(m))
-        held += win * step
         top = max(scores, key=scores.get, default=None)
         cur_i = next(i for i, pp in enumerate(people) if pp is cur)
         if top is not None and people[top] is not cur and scores[top] > max(0.12, 1.6 * scores.get(cur_i, 0.0)):
-            lead = lead + 1 if lead_who == top else 1
-            lead_who = top
+            if lead_who == top:
+                lead += 1
+            else:
+                lead, lead_who, lead_from = 1, top, w0
         else:
             lead, lead_who = 0, None
-            if cur is not main and held >= 2.4 and scores.get(cur_i, 0.0) < 0.08:
-                cur, held = main, 0.0  # they've stopped talking: back to the streamer
-        if lead >= 2 and held >= 1.5:  # someone else has clearly been talking for ~1.2 s
-            cur, held, lead, lead_who = people[lead_who], 0.0, 0, None
-        for i in idx:
-            subject[i] = cur
-    switches = sum(1 for i in range(1, n) if subject[i] is not subject[i - 1])
+        if lead >= 2 and (lead_from - last_cut) * step >= 1.5:  # someone else has clearly been talking
+            cur = people[lead_who]
+            events.append((lead_from, cur))
+            last_cut, lead, lead_who, quiet_from = lead_from, 0, None, None
+            continue
+        if cur is not main:  # they've stopped talking for ~1.2 s: back to the streamer
+            quiet = scores.get(cur_i, 0.0) < 0.08
+            quiet_from = (w0 if quiet_from is None else quiet_from) if quiet else None
+            if quiet_from is not None and (w0 + win - quiet_from) * step >= 1.2 and (quiet_from - last_cut) * step >= 1.5:
+                cur = main
+                events.append((quiet_from, main))
+                last_cut, quiet_from = quiet_from, None
+    subject = [None] * n
+    for (i0, who), nxt in zip(events, events[1:] + [(n, None)]):
+        for i in range(i0, nxt[0]):
+            subject[i] = who
 
-    # --- where the camera wants to be: on the subject, or both people when they fit in one shot
+    # --- where the camera wants to be: on the speaker, or both people when they fit in one shot
     targets, last_t = [], None
     for i in range(n):
         sub = subject[i]
@@ -537,14 +550,14 @@ def follow_streamer(video, start, end, src_w, src_h, aspect, ref=None, log=None,
             continue
         x, y = o[0], o[1] + ch * 0.08
         # the other person in the conversation (the streamer, or whoever is biggest next to them):
-        # if both fit in one shot, frame them together
+        # if both fit in one shot, with room around each, frame them together
         partner = main if sub is not main else max(
             (pp for pp, nr in zip(people, near) if nr and pp is not main and i in pp["obs"]),
             key=lambda pp: pp["obs"][i][2], default=None)
-        if partner is not None and i in partner["obs"]:
+        if partner is not None and partner is not sub and i in partner["obs"]:
             q = partner["obs"][i]
-            left, right = min(o[0] - o[2], q[0] - q[2]), max(o[0] + o[2], q[0] + q[2])
-            if right - left <= cw * 0.92:
+            left, right = min(o[0] - 1.3 * o[2], q[0] - 1.3 * q[2]), max(o[0] + 1.3 * o[2], q[0] + 1.3 * q[2])
+            if right - left <= cw:
                 x = (left + right) / 2
         last_t = (x, y)
         targets.append(last_t)
@@ -552,22 +565,33 @@ def follow_streamer(video, start, end, src_w, src_h, aspect, ref=None, log=None,
     if first is None:
         return None
     targets = [t or first for t in targets]
+    # a cut wherever the speaker changes and the shot has to move: the camera jumps straight there
+    cut_at = {i for i in range(1, n) if subject[i] is not subject[i - 1]
+              and abs(targets[i][0] - targets[i - 1][0]) > cw * 0.15}
+    seg_end, nxt = [n] * n, n
+    for i in range(n - 1, -1, -1):
+        seg_end[i] = nxt
+        if i in cut_at:
+            nxt = i
 
-    # --- a smooth operator: ignore small wobbles (dead zone), look a little ahead, and move with a
-    # critically damped spring so every pan eases in and out
+    # --- a smooth operator within each shot: ignore small wobbles (dead zone), look a little ahead
+    # (never past the next cut), move with a critically damped spring, and always keep the speaker's
+    # head and shoulders completely in frame
     look = 3
-    goal_x, goal_y = targets[min(n - 1, look)]  # start already framed, not sliding into place
+    goal_x, goal_y = targets[min(seg_end[0] - 1, look)]  # start already framed, not sliding into place
     cx, cy, vx, vy = goal_x, goal_y, 0.0, 0.0
-    w = 3.0  # spring stiffness (rad/s): a pan across the frame takes 1-1.5 s
+    w = 3.0  # spring stiffness (rad/s)
     dz = cw * 0.1  # ignore wobbles smaller than this: a steady shot beats a twitchy one
     vmax, amax = cw * 0.75, cw * 1.6  # never faster than 3/4 of a frame per second, and ease in/out
-    track, prev_sub = [], subject[min(n - 1, look)]
+    track = []
     for i in range(n):
-        j = min(n - 1, i + look)
+        j = min(seg_end[i] - 1, i + look)
         tx, ty = targets[j]
-        if abs(tx - goal_x) > dz or subject[j] is not prev_sub:
+        if i in cut_at:  # jump to the new speaker
+            cx, cy, vx, vy = targets[i][0], targets[i][1], 0.0, 0.0
+            goal_x, goal_y = tx, ty
+        if abs(tx - goal_x) > dz:
             goal_x = tx
-        prev_sub = subject[j]
         if abs(ty - goal_y) > dz:
             goal_y = ty
         for _ in range(4):  # sub-steps for a stable spring
@@ -578,20 +602,34 @@ def follow_streamer(video, start, end, src_w, src_h, aspect, ref=None, log=None,
             vy = max(-vmax, min(vmax, vy + ay * dt))
             cx += vx * dt
             cy += vy * dt
-        track.append((round(times[i], 2), int(min(max(0, cx - cw / 2), src_w - cw)),
+        o = subject[i]["obs"].get(i)
+        if o is not None:  # the speaker's head and shoulders stay completely in frame
+            m = 1.2 * o[2]
+            lo, hi = o[0] + m - cw / 2, o[0] - m + cw / 2
+            if lo <= hi and not lo <= cx <= hi:
+                cx, vx = min(max(cx, lo), hi), 0.0
+            lo, hi = o[1] + 1.6 * o[2] - ch / 2, o[1] - 0.9 * o[2] + ch / 2
+            if lo <= hi and not lo <= cy <= hi:
+                cy, vy = min(max(cy, lo), hi), 0.0
+        track.append((round(times[i], 3), int(min(max(0, cx - cw / 2), src_w - cw)),
                       int(min(max(0, cy - ch / 2), src_h - ch))))
-    # keyframes for the FFmpeg expression; motion between them is interpolated
+    # keyframes for the FFmpeg expression; motion between them is interpolated, and each cut is a
+    # pair of keyframes 1 ms apart (an instant jump)
     every = max(2, int(round(max(0.2, (end - start) / 90) / step)))
-    keep = track[::every]
-    if keep[-1] is not track[-1]:
-        keep.append(track[-1])
+    keys = {i for i in range(0, n, every)} | {n - 1} | cut_at | {i - 1 for i in cut_at}
+    keep = []
+    for i in sorted(keys):
+        if i in cut_at:
+            keep.append((round(times[i] - 0.001, 3), track[i - 1][1], track[i - 1][2]))
+        keep.append(track[i])
+    keep = [k for k_i, k in enumerate(keep) if k_i == 0 or k[0] > keep[k_i - 1][0]]
     visible = len(main["obs"]) / n
     if log:
         others = sum(near) - 1
         log(f"Camera: wide shot {cw}x{ch}, streamer on screen {visible:.0%}"
-            + (f", {others} other {'person' if others == 1 else 'people'} close by, {switches} pan(s) to whoever is talking"
+            + (f", {others} other {'person' if others == 1 else 'people'} close by, {len(cut_at)} cut(s) to whoever is talking"
                if others else ""))
-    return {"w": cw, "h": ch, "track": keep, "visible": visible, "switches": switches}
+    return {"w": cw, "h": ch, "track": keep, "visible": visible, "switches": len(cut_at)}
 
 
 def _lerp_expr(track, k):
@@ -602,7 +640,10 @@ def _lerp_expr(track, k):
     for i in range(len(track) - 2, -1, -1):
         t0, t1 = track[i][0], track[i + 1][0]
         v0, v1 = track[i][k], track[i + 1][k]
-        seg = f"{v0}+({v1 - v0})*(t-{t0})/{max(0.01, t1 - t0):.2f}" if v1 != v0 else str(v0)
+        if v1 == v0 or t1 - t0 < 0.005:  # equal, or a cut: hold, then jump at t1
+            seg = str(v0)
+        else:
+            seg = f"{v0}+({v1 - v0})*(t-{t0})/{t1 - t0:.3f}"
         expr = f"if(lt(t\\,{t1})\\,{seg}\\,{expr})"
     return f"if(lt(t\\,{track[0][0]})\\,{track[0][k]}\\,{expr})"
 

@@ -132,7 +132,7 @@ def render_clip(src, info, start, end, out_path, transcript, aspect, mode, capti
         jumpcuts = False  # IRL: one continuous take, no jump cuts
         if fx != "off":
             fx = "irl"
-            job.log("IRL clip: louder audio, smooth wide camera that pans to whoever is talking, no jump cuts")
+            job.log("IRL clip: louder audio, smooth wide camera that cuts to whoever is talking")
     bgs = background_videos() if layout == "split" else []
     if layout == "split" and not bgs:
         job.log(f"Split screen skipped: no videos in {config.BACKGROUNDS_DIR}")

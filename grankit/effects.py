@@ -23,7 +23,7 @@ LEVELS = {
                  sfx_vol=0.45, grade=(1.3, 1.07, 0.04), progress=True),
     # IRL clips get this automatically when effects are on: everything smooth, nothing choppy. The
     # camera work comes from the wide, speaker-following crop (reframe.follow_streamer).
-    "irl": dict(label="IRL edit: louder audio, smooth wide camera that pans to whoever talks, warm grade",
+    "irl": dict(label="IRL edit: louder audio, smooth wide camera that cuts to whoever talks, warm grade",
                 gap=99, amp=0, shake_every=0, sfx_vol=0.45, grade=(1.2, 1.05, 0.03), progress=True,
                 loud=True, smooth=True),
 }
