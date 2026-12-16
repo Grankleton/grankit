@@ -25,6 +25,7 @@ PRESETS = {
     "kids_pop": dict(label="Kids pop (big, bouncy, rainbow)", size=0.11, primary="&H00FFFFFF", highlight="&H0000E5FF",
                      outline="&H00000000", outline_w=0.013, shadow=0.008, bold=True, upper=True,
                      words=2, pop=True, box=False, rainbow=True),
+    "shorts_pop": dict(label="Shorts pop (1-2 big words, key words green)", size=0.112, outline_w=0.012, words=2),
     "none": dict(label="No captions"),
 }
 
@@ -164,9 +165,94 @@ def _build_edit(words, width, height, position, font, headlines=None):
     return "\n".join(lines) + "\n"
 
 
+LIME = "&H003CFF8C"  # #8CFF3C
+
+
+def _short_groups(words, max_words=2):
+    """1-2 words per caption, breaking at pauses and punctuation like hand-made Shorts captions."""
+    groups, cur = [], []
+    for w in words:
+        if cur and (len(cur) >= max_words or w["start"] - cur[-1]["end"] > 0.3
+                    or cur[-1]["word"].rstrip().endswith((".", "!", "?", ","))
+                    or len(" ".join(x["word"] for x in cur + [w])) > 16):
+            groups.append(cur)
+            cur = []
+        cur.append(w)
+    if cur:
+        groups.append(cur)
+    return groups
+
+
+def _build_shorts(words, width, height, position):
+    """Captions like hand-edited Shorts: 1-2 condensed words, white with a heavy outline, the key word
+    lime green, each caption popping in."""
+    p = PRESETS["shorts_pop"]
+    base = min(width, height)
+    size = int(base * p["size"])
+    at = _at(position) or {"lower": 0.72, "upper": 0.2}.get(position, 0.5)
+    lines = [
+        "[Script Info]", "ScriptType: v4.00+", f"PlayResX: {width}", f"PlayResY: {height}",
+        "WrapStyle: 2", "ScaledBorderAndShadow: yes", "", "[V4+ Styles]",
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, "
+        "Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
+        f"Style: Cap,Anton,{size},&H00FFFFFF,&H000000FF,&H00000000,&H90000000,0,0,0,0,100,100,1,0,1,"
+        f"{max(3, int(base * p['outline_w']))},{max(2, int(base * 0.005))},5,0,0,0,1",
+        "", "[Events]", "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+    ]
+    pin = f"{{\\an5\\pos({width // 2},{int(height * at)})}}"
+    groups = _short_groups(words, p["words"])
+    for gi, g in enumerate(groups):
+        st = g[0]["start"]
+        en = g[-1]["end"] + 0.12
+        if gi + 1 < len(groups):
+            en = min(en, groups[gi + 1][0]["start"])
+        if en - st < 0.06:
+            continue
+        emph, _ = _emphasis(g)
+        strong = emph is not None and (re.sub(r"[^a-z']", "", g[emph]["word"].lower()) in _NEG | _POS
+                                       or g[emph]["word"].endswith(("!", "?")) or len(g) == 1 and gi % 3 == 0)
+        parts = []
+        for j, w in enumerate(g):
+            t = _esc(w["word"].upper().strip())
+            parts.append(f"{{\\c{LIME}}}{t}{{\\c&HFFFFFF&}}" if strong and j == emph else t)
+        pop = "{\\fscx70\\fscy70\\t(0,70,\\fscx108\\fscy108)\\t(70,140,\\fscx100\\fscy100)}"
+        lines.append(f"Dialogue: 0,{_t(st)},{_t(en)},Cap,,0,0,0,,{pin}{pop}{' '.join(parts)}")
+    return "\n".join(lines) + "\n"
+
+
+# Swears and slurs are masked in captions (the audience is often kids). Whole-word checks, so "class" or
+# "Niagara" are left alone; mishearings that come out as a slur are masked too.
+_MASK = re.compile(r"^(fuck\w*|motherfuck\w*|shit\w*|bullshit|bitch\w*|nigg\w*|cunt\w*|fag\w*|retard\w*|"
+                   r"whore\w*|slut\w*|pussy|pussies|dick|dicks|cock|cocks|ass|asshole\w*|dumbass|bastard\w*)$")
+
+
+def bad_spans(words, pad=0.1):
+    """(start, end) output times of swears and slurs, so the audio can be muted there. Generous, since
+    Whisper's word timings can be a little short."""
+    return [(max(0.0, w["start"] - pad), max(w["end"] + pad, w["start"] + 0.4)) for w in words
+            if _MASK.match(re.sub(r"[^A-Za-z]", "", w.get("word", "")).lower() or "-")]
+
+
+def censor(words):
+    out = []
+    for w in words:
+        raw = w.get("word", "")
+        core = re.sub(r"[^A-Za-z]", "", raw).lower()
+        if core and _MASK.match(core):
+            lead = re.match(r"^\W*", raw).group(0)
+            tail = re.search(r"\W*$", raw).group(0)
+            w = dict(w, word=lead + "*" * min(5, max(3, len(core))) + tail)
+        out.append(w)
+    return out
+
+
+
 def build_ass(words, width, height, style="bold_yellow", position="lower", headlines=None, font=None,
               headline_align=8):
     """words: [{start, end, word}] in output-video time. headlines: [{start, end, text}] big title text."""
+    words = censor(words)
+    if style == "shorts_pop":
+        return _build_shorts(words, width, height, position)
     if style == "edit_glow":
         return _build_edit(words, width, height, position, font or config.CAPTION_FONT, headlines)
     p = PRESETS.get(style) or PRESETS["bold_yellow"]

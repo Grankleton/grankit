@@ -355,6 +355,35 @@ def _pick(faces, ref):
     return best[1] if best and best[0] >= SAME_PERSON - 0.06 else None
 
 
+def streamer_spot(video, start, end, ref, n=10):
+    """Where the streamer's face usually is in a clip, as (x, y) fractions of the frame, or None."""
+    rows = _sample_faces(video, start, end, n)
+    pts = []
+    W = H = None
+    import cv2
+    cap = cv2.VideoCapture(str(video))
+    W, H = cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 1, cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 1
+    cap.release()
+    for _, faces in rows:
+        f = _pick(faces, ref)
+        if f is not None:
+            pts.append(((f[0] + f[2] / 2) / W, (f[1] + f[3] / 2) / H))
+    if len(pts) < 3:
+        return None
+    xs, ys = sorted(p[0] for p in pts), sorted(p[1] for p in pts)
+    return xs[len(xs) // 2], ys[len(ys) // 2]
+
+
+def scene_kind(spots):
+    """"facecam" when the streamer sits in the same spot in most clips (a facecam box over a game or
+    video), else "camera" (a room or studio camera: the streamer moves around and has company)."""
+    spots = [s for s in spots if s]
+    if len(spots) < 2:
+        return "facecam"
+    best = max(sum(1 for t in spots if abs(t[0] - s[0]) < 0.09 and abs(t[1] - s[1]) < 0.09) for s in spots)
+    return "facecam" if best >= max(2, 0.6 * len(spots)) else "camera"
+
+
 def streamer_presence(video, start, end, ref, n=14):
     """Share of the clip (0-1) where the streamer's face is on screen."""
     rows = _sample_faces(video, start, end, n)
@@ -629,7 +658,8 @@ def follow_streamer(video, start, end, src_w, src_h, aspect, ref=None, log=None,
         log(f"Camera: wide shot {cw}x{ch}, streamer on screen {visible:.0%}"
             + (f", {others} other {'person' if others == 1 else 'people'} close by, {len(cut_at)} cut(s) to whoever is talking"
                if others else ""))
-    return {"w": cw, "h": ch, "track": keep, "visible": visible, "switches": len(cut_at)}
+    return {"w": cw, "h": ch, "track": keep, "visible": visible, "switches": len(cut_at),
+            "cuts": sorted(round(float(times[i]), 3) for i in cut_at)}
 
 
 def _lerp_expr(track, k):

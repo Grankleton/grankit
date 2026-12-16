@@ -7,7 +7,7 @@ from pathlib import Path
 import random
 
 from . import captions, config, effects, jobs, llm, music, offline, reframe
-from .media import ass_path, fmt_ts, ffmpeg, parse_ts, probe, require_ffmpeg, thumbnail
+from .media import ass_filter, ass_path, fmt_ts, ffmpeg, parse_ts, probe, require_ffmpeg, thumbnail
 from .transcribe import transcribe, words_between
 
 
@@ -112,14 +112,18 @@ def _remap(t, segs):
 
 def render_clip(src, info, start, end, out_path, transcript, aspect, mode, caption_style, caption_pos, job,
                 fx="off", layout="full", jumpcuts=False, music_choice="none", music_volume=60,
-                ending_emoji="auto", streamer=None):
+                ending_emoji="auto", streamer=None, scene=None, title=None):
     out_w, out_h = config.ASPECTS[aspect]
     dur = end - start
     cam, irl, follow = None, False, None
     if layout == "facecam":
         # streams: the streamer's reaction fills most of the screen, the gameplay sits below it
         cam_h = int(out_h * 0.64) // 2 * 2
-        cam = reframe.find_facecam(src, start, end, info["width"], info["height"], out_w / cam_h, log=job.log)
+        if scene == "camera":  # room/studio camera: no facecam box to crop, follow the streamer instead
+            cam = {"full": True, "irl": True}
+        else:
+            cam = reframe.find_facecam(src, start, end, info["width"], info["height"], out_w / cam_h,
+                                       log=job.log)
         if cam is None:
             mode, layout = "fit", "full"
             job.log("Facecam layout skipped for this clip: showing the whole frame instead")
@@ -133,6 +137,8 @@ def render_clip(src, info, start, end, out_path, transcript, aspect, mode, capti
         if fx != "off":
             fx = "irl"
             job.log("IRL clip: louder audio, smooth wide camera that cuts to whoever is talking")
+            if caption_style == "edit_glow":
+                caption_style = "shorts_pop"  # 1-2 big words, like hand-edited Shorts
     bgs = background_videos() if layout == "split" else []
     if layout == "split" and not bgs:
         job.log(f"Split screen skipped: no videos in {config.BACKGROUNDS_DIR}")
@@ -199,6 +205,13 @@ def render_clip(src, info, start, end, out_path, transcript, aspect, mode, capti
             audio_in = "asel"
         else:
             audio_in = "0:a:0"
+        bad = captions.bad_spans(words)
+        if bad:  # mute swears and slurs (the audience is often kids)
+            on = "+".join(f"between(t,{a:.2f},{b:.2f})" for a, b in bad)
+            src = f"[{audio_in}]" if not audio_in.startswith("[") else audio_in
+            graph.append(f"{src}volume=0:enable='{on}'[aclean]")
+            audio_in = "aclean"
+            job.log(f"Muted {len(bad)} swear word(s) in the audio")
 
     captions_vf = ""
     ending = effects.ending_time(out_dur, fx)
@@ -208,13 +221,14 @@ def render_clip(src, info, start, end, out_path, transcript, aspect, mode, capti
     if caption_style != "none" and cap_words:
         ass = Path(out_path).with_suffix(".ass")
         ass.write_text(captions.build_ass(cap_words, out_w, out_h, caption_style, caption_pos), encoding="utf-8")
-        captions_vf = f"ass='{ass_path(ass)}'"
+        captions_vf = ass_filter(ass)
 
     mus = music.prepare(music_choice, music_volume, out_dur, effects.ending_time(out_dur, fx), log=job.log)
     extra, fx_graph, v_out, a_out = effects.compose(
         words, out_dur, out_w, out_h, fx, config.WORK_DIR / job.id / Path(out_path).stem, "[base]",
         audio_in, captions_vf, next_input=2 if split else 1, log=job.log, cuts=cuts,
-        ending_emoji=ending_emoji, music=mus)
+        ending_emoji=ending_emoji, music=mus, cam_cuts=(follow or {}).get("cuts", ()) if not segs else (),
+        title=title)
     args = inputs + extra + ["-filter_complex", ";".join(graph + fx_graph), "-map", v_out]
     if a_out:
         args += ["-map", a_out, "-c:a", "aac", "-b:a", "160k"]

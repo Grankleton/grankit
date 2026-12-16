@@ -128,6 +128,20 @@ def _tiebreak(m):
     return round(bonus, 1)
 
 
+_TITLE_WORDS = set("""the a an to of on in at for with about and his her their is was asks asked tries tried
+gets got meets met reacts reacted talks shows when what why how after first""".split())
+
+
+def _good_title(text):
+    """A viewer's clip name worth showing in the title box: a readable English sentence, not "crazy boy"
+    or a name in another language."""
+    t = re.sub(r"[^\w\s'’.,!?:-]", "", text).strip()  # drop emoji
+    words = t.split()
+    if len(words) < 4 or not t.isascii():
+        return False
+    return any(w.lower().strip(".,!?:'’") in _TITLE_WORDS for w in words)
+
+
 def _describe(m, channel, stream_title="", platform="twitch"):
     words = _words(m["transcript"], m["start"], m["end"])
     text = re.sub(r"\s+", " ", " ".join(w["word"].strip() for w in words)).strip()
@@ -150,6 +164,7 @@ def _describe(m, channel, stream_title="", platform="twitch"):
         "description": offline._shorten(title + (f" {moments.TYPE_EMOJI[kind]}" if kind else ""), 180),
         "hashtags": list(dict.fromkeys(tags))[:5],
         "virality_score": max(5, min(99, round(m["score"]))),
+        "title_box": c["title"].strip() if named and _good_title(c["title"]) else "",  # viewers' name, on top
     }
 
 
@@ -342,9 +357,22 @@ def run(job, p):
     out_w, out_h = config.ASPECTS[p["aspect"]]
     looks = [reframe.find_facecam(src, st, en, si["width"], si["height"], out_w / (out_h * 0.64))
              for src, si, st, en, _ in list(ready.values())[:3]]
-    if p.get("layout") == "facecam" and sum(1 for f in looks if f and f.get("irl")) >= min(2, len(looks)):
+    scene = None
+    if p.get("layout") == "facecam":
         job.stage("Learning the streamer's face", 0.66)
         ref = reframe.streamer_ref([(src, st, en) for src, _, st, en, _ in ready.values()], log=job.log)
+        if sum(1 for f in looks if f and f.get("irl")) >= min(2, len(looks)):
+            scene = "irl"
+        elif ref is not None:
+            # a facecam box stays put for the whole stream; on a room or studio camera the streamer moves
+            # around and shares the shot, so follow them with the wide camera and cut to whoever talks
+            spots = [reframe.streamer_spot(src, st, en, ref) for src, _, st, en, _ in ready.values()]
+            scene = reframe.scene_kind(spots)
+            if scene == "camera":
+                job.log("Room/studio camera (no facecam box): wide camera that follows the streamer and "
+                        "cuts to whoever is talking")
+        if scene == "facecam":
+            ref = None  # gaming: the streamer may leave the facecam during gameplay; keep those moments
 
     # 6. render, swapping in a reserve when the streamer is barely on camera
     done, k = 0, 0
@@ -371,9 +399,7 @@ def run(job, p):
         name = f"clip_{i + 1:02d}"
         mp4 = out_dir / f"{name}.mp4"
         kind = m.get("type")
-        emoji = p.get("ending_emoji", "auto")
-        if emoji == "auto" and kind:
-            emoji = moments.TYPE_EMOJI[kind]  # the reaction type picks the punchline emoji
+        emoji = p.get("ending_emoji", "word")
         fx = p.get("effects", "off")
         if fx == "edit" and kind == "hype":
             fx = "hype"  # hype moments get more punch-ins and shakes
@@ -381,7 +407,8 @@ def run(job, p):
                                       p["aspect"], p["reframe"], p["caption_style"], p.get("caption_pos", "lower"),
                                       job, fx=fx, layout=p.get("layout", "full"), jumpcuts=p.get("jumpcuts", False),
                                       music_choice=p.get("music", "none"), music_volume=int(p.get("music_volume", 60)),
-                                      ending_emoji=emoji, streamer=ref)
+                                      ending_emoji=emoji, streamer=ref, scene=scene,
+                                      title=d.get("title_box") if p.get("title_box", True) else None)
         thumbnail(str(mp4), str(out_dir / f"{name}.jpg"), at=min(1.0, out_dur / 2))
         job.add_output({
             "file": f"/files/{job.id}/{name}.mp4", "thumb": f"/files/{job.id}/{name}.jpg",

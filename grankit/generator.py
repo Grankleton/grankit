@@ -7,7 +7,7 @@ import urllib.request
 from pathlib import Path
 
 from . import captions, config, effects, llm, music, offline
-from .media import ass_path, ffmpeg, probe, require_ffmpeg, thumbnail
+from .media import ass_filter, ass_path, ffmpeg, probe, require_ffmpeg, thumbnail
 
 STYLES = {
     "cinematic": "cinematic, moody, high contrast, film look",
@@ -275,7 +275,7 @@ def run(job, p):
     mus = music.prepare(p.get("music", "none"), int(p.get("music_volume", 60)), t0, effects.ending_time(t0, fx),
                         log=job.log)
     extra, graph, v_out, a_out = effects.compose(all_words, t0, w, h, fx, work / "fx", "[0:v]", "0:a:0",
-                                                 f"ass='{ass_path(ass)}'", next_input=1, log=job.log,
+                                                 ass_filter(ass), next_input=1, log=job.log,
                                                  ending_emoji=p.get("ending_emoji", "auto"), music=mus)
     ffmpeg(["-i", joined, *extra, "-filter_complex", ";".join(graph), "-map", v_out, "-map", a_out,
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",

@@ -3,7 +3,7 @@
 - bright, warm colour grade
 - a few punch-in zooms on the strongest moments (not constant motion)
 - glow flashes and motion-blur "whips" at jump cuts
-- a punchline ending: warm meme grade, slow push-in, one big emoji (💀 by default) and a boom
+- a punchline ending: warm meme grade, slow push-in, one of the last words said shown huge, and a boom
 - music under everything, ducked while people talk (see music.py)
 
 compose() returns the extra FFmpeg inputs and filter-graph parts to add to a render.
@@ -11,6 +11,7 @@ compose() returns the extra FFmpeg inputs and filter-graph parts to add to a ren
 import os
 import random
 import re
+from pathlib import Path
 
 from . import config
 from .media import ffmpeg
@@ -23,12 +24,25 @@ LEVELS = {
                  sfx_vol=0.45, grade=(1.3, 1.07, 0.04), progress=True),
     # IRL clips get this automatically when effects are on: everything smooth, nothing choppy. The
     # camera work comes from the wide, speaker-following crop (reframe.follow_streamer).
-    "irl": dict(label="IRL edit: louder audio, smooth wide camera that cuts to whoever talks, warm grade",
-                gap=99, amp=0, shake_every=0, sfx_vol=0.45, grade=(1.2, 1.05, 0.03), progress=True,
-                loud=True, smooth=True),
+    "irl": dict(label="IRL edit: louder audio, smooth wide camera that cuts to whoever talks, bright grade, "
+                      "green glow on key words, white flash on cuts",
+                gap=99, amp=0, shake_every=0, sfx_vol=0.45, grade=(1.32, 1.08, 0.05), progress=True,
+                loud=True, smooth=True, shorts=True),
 }
-ENDING_EMOJIS = {"auto": "Auto (matches the clip)", "💀": "💀 Skull", "😂": "😂 Laughing", "😱": "😱 Shocked",
-                 "🤯": "🤯 Mind blown", "🔥": "🔥 Fire", "😭": "😭 Crying", "none": "No emoji"}
+ENDING_EMOJIS = {"word": "Big word (one of the last words said)", "none": "Nothing",
+                 "💀": "💀 Skull emoji", "😂": "😂 Laughing emoji", "😱": "😱 Shocked emoji", "🔥": "🔥 Fire emoji"}
+# words worth shouting at the end, and words never worth it
+_PUNCH = set("""no nah bro bruh yo what wait stop run go wow god yes why crazy insane what's huh dude
+chat bye help oh ayo fire wild lit goat w l""".split())
+_STOP = set("""the a an and or but so to of in on at for with is are was were be been it its it's i i'm im
+you you're your he she they we me my our this that there their them his her just like um uh gonna
+wanna yeah okay ok do does did have has had not don't can can't will would could should get got
+might must may really know think thought going want need see saw said say says make made take took here then
+than when where who how all some any one two also still even very much more most out up down off over about
+from into been being because cause gotta lemme let let's""".split())
+# never shown big (the audience is often kids): swears, slurs-adjacent and crude words
+_BLOCK = re.compile(r"(fuck|shit|bitch|damn|hell|ass|dick|pussy|cock|cunt|nigg|fag|retard|whore|slut|bastard|"
+                    r"piss|crap|sex|porn|kill|die|dead|gun)")
 FPS = 30
 
 STRONG = set("""amazing awesome insane crazy unbelievable incredible shocking secret never always worst best
@@ -42,16 +56,183 @@ def _clean(word):
 
 
 def _ending_emoji(words, choice):
-    if choice in ENDING_EMOJIS and choice != "auto":
-        return None if choice == "none" else choice
-    text = " ".join(_clean(w["word"]) for w in words)
-    if re.search(r"\b(haha\w*|lol|laugh\w*|funny|hilarious|joke)\b", text):
-        return "😂"
-    if re.search(r"\b(omg|scary|scared|afraid|shock\w*)\b", text):
-        return "😱"
-    if re.search(r"\b(insane|crazy|mind|unbelievable|impossible)\b", text):
-        return "🤯"
-    return "💀"
+    """An emoji, or None (choice "word"/"auto" means a big word instead; see ending_word)."""
+    return choice if choice in ENDING_EMOJIS and choice not in ("word", "none") else None
+
+
+def ending_word(words, ending):
+    """The word to show big at the punchline: a punchy one from the last few seconds said, or None."""
+    best, best_s = None, 0.0
+    for w in words:
+        if not ending - 4.0 <= w["start"] <= ending + 2.5:
+            continue
+        raw = w["word"].strip()
+        c = _clean(raw)
+        if not c or c in _STOP or _BLOCK.search(c) or not re.fullmatch(r"[a-z0-9'$%]+", c):
+            continue  # skip filler, and scripts the title font may not have
+        sc = 1.0 + (3 if c in STRONG else 0) + (2.5 if c in _PUNCH else 0) + (1.5 if raw.endswith(("!", "?")) else 0)
+        sc += min(1.5, len(c) / 4) + (w["start"] - (ending - 4.0)) / 4  # longer and later is better
+        if sc > best_s:
+            best, best_s = (c.upper() + ("?" if raw.endswith("?") else "!" if raw.endswith("!") else "")), sc
+    return best
+
+
+def _title_font(size):
+    from PIL import ImageFont
+    for path in (str(Path(__file__).resolve().parent / "fonts" / "Anton-Regular.ttf"), "C:/Windows/Fonts/impact.ttf", "/System/Library/Fonts/Supplemental/Impact.ttf",
+                 "/usr/share/fonts/truetype/msttcorefonts/Impact.ttf", "/usr/share/fonts/truetype/anton/Anton-Regular.ttf",
+                 "C:/Windows/Fonts/arialbd.ttf", "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+                 "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+                 "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"):
+        if os.path.exists(path):
+            return ImageFont.truetype(path, size)
+    return ImageFont.load_default(size)
+
+
+def word_frames(text, w, h, out_dir, fps=30):
+    """A short 'pop' animation of the big word as PNG frames on a fixed transparent canvas.
+
+    Yellow, thick black outline, a soft shadow and slightly see-through, so the streamer still shows
+    behind it. Returns (pattern, canvas_w, canvas_h) or None.
+    """
+    from PIL import Image, ImageDraw, ImageFilter
+    out_dir.mkdir(parents=True, exist_ok=True)
+    size = int(h * 0.17)
+    font = _title_font(size)
+    while size > 20:
+        box = ImageDraw.Draw(Image.new("L", (1, 1))).textbbox((0, 0), text, font=font, stroke_width=size // 9)
+        if box[2] - box[0] <= w * 0.7:
+            break
+        size = int(size * 0.92)
+        font = _title_font(size)
+    stroke = max(4, size // 9)
+    box = ImageDraw.Draw(Image.new("L", (1, 1))).textbbox((0, 0), text, font=font, stroke_width=stroke)
+    tw, th = box[2] - box[0], box[3] - box[1]
+    pad = size // 4
+    base = Image.new("RGBA", (tw + 2 * pad, th + 2 * pad), (0, 0, 0, 0))
+    shadow = Image.new("RGBA", base.size, (0, 0, 0, 0))
+    ImageDraw.Draw(shadow).text((pad - box[0] + size // 18, pad - box[1] + size // 14), text, font=font,
+                                fill=(0, 0, 0, 160), stroke_width=stroke, stroke_fill=(0, 0, 0, 160))
+    base = Image.alpha_composite(base, shadow.filter(ImageFilter.GaussianBlur(size / 14)))
+    ImageDraw.Draw(base).text((pad - box[0], pad - box[1]), text, font=font, fill=(255, 225, 60, 255),
+                              stroke_width=stroke, stroke_fill=(10, 10, 10, 255))
+    cw, ch = int(base.width * 1.45) // 2 * 2, int(base.height * 1.45) // 2 * 2
+    # overshoot pop: big and faint -> slightly small -> settle; then a gentle hold
+    scales = [1.45, 1.3, 1.16, 1.05, 0.97, 0.94, 0.96, 0.99, 1.0]
+    alphas = [0.35, 0.6, 0.8, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9]
+    for i, (sc, al) in enumerate(zip(scales, alphas)):
+        im = base.resize((max(1, int(base.width * sc)), max(1, int(base.height * sc))), Image.LANCZOS)
+        a = im.split()[3].point(lambda v, al=al: int(v * al))
+        im.putalpha(a)
+        canvas = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+        canvas.alpha_composite(im, ((cw - im.width) // 2, (ch - im.height) // 2))
+        canvas.save(out_dir / f"word_{i:03d}.png")
+    return str(out_dir / "word_%03d.png"), cw, ch
+
+
+def glow_times(words, ending, avoid=(), gap=3.2):
+    """Key words that get a green glow and a soft zoom (Shorts style): strong, punchy or shouted words,
+    at least `gap` seconds apart and clear of camera cuts and the ending."""
+    limit = (ending or 1e9) - 0.8
+    scored = []
+    for i, w in enumerate(words):
+        raw, c = w["word"].strip(), _clean(w["word"])
+        if not c or c in _STOP or not 0.5 <= w["start"] < limit:
+            continue
+        sc = (3 if c in STRONG else 0) + (2 if c in _PUNCH else 0) + (1.5 if raw.endswith(("!", "?")) else 0)
+        if sc >= 1.5:
+            scored.append((sc + len(c) / 10, w["start"]))
+    picked = []
+    for sc, t in sorted(scored, reverse=True):
+        if all(abs(t - q) >= gap for q in picked) and all(abs(t - c) > 0.7 for c in avoid):
+            picked.append(t)
+    return sorted(picked)[:6]
+
+
+def shorts_word_frames(text, w, h, out_dir, fps=30):
+    """The ending word, Shorts style: *WORD* in italic lime green with a glow, typed on letter by letter."""
+    from PIL import Image, ImageDraw, ImageFilter
+    out_dir.mkdir(parents=True, exist_ok=True)
+    text = f"*{text}*"
+    size = int(h * 0.075)
+    font = _title_font(size)
+    while size > 20:
+        box = ImageDraw.Draw(Image.new("L", (1, 1))).textbbox((0, 0), text, font=font)
+        if box[2] - box[0] <= w * 0.72:
+            break
+        size = int(size * 0.92)
+        font = _title_font(size)
+    box = ImageDraw.Draw(Image.new("L", (1, 1))).textbbox((0, 0), text, font=font)
+    tw, th = box[2] - box[0], box[3] - box[1]
+    pad = size
+    cw, ch = (tw + 2 * pad) // 2 * 2, (th + 2 * pad) // 2 * 2
+    shear = 0.2
+    n = max(2, len(text))
+    frames = int(fps * 0.4)  # typed on over 0.4 s
+    for i in range(frames + 1):
+        k = max(1, round(n * i / frames))
+        part = text[:k]
+        layer = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+        glow = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+        xy = (pad - box[0], pad - box[1])
+        ImageDraw.Draw(glow).text(xy, part, font=font, fill=(120, 255, 60, 255))
+        glow = glow.filter(ImageFilter.GaussianBlur(size / 5))
+        ImageDraw.Draw(layer).text(xy, part, font=font, fill=(150, 255, 70, 255),
+                                   stroke_width=max(2, size // 22), stroke_fill=(10, 40, 0, 255))
+        im = Image.alpha_composite(glow, layer)
+        im = Image.alpha_composite(im, layer)
+        im = im.transform(im.size, Image.AFFINE, (1, shear, -shear * ch / 2, 0, 1, 0), Image.BICUBIC)
+        im.save(out_dir / f"word_{i:03d}.png")
+    return str(out_dir / "word_%03d.png"), cw, ch
+
+
+def title_png(text, w, h, out_path):
+    """A white rounded box with the clip's title in black, for the top of the video (Shorts style)."""
+    from PIL import Image, ImageDraw
+    text = re.sub(r"[^\u0000-\uFFFF]", "", text)  # no colour emoji in the font
+    text = re.sub(r"\s+", " ", text).strip(" -|")
+    if not text:
+        return None
+    size = int(w * 0.05)
+    font = None
+    for path in ("C:/Windows/Fonts/arialbd.ttf", "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+                 "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+                 "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"):
+        if os.path.exists(path):
+            from PIL import ImageFont
+            font = ImageFont.truetype(path, size)
+            break
+    if font is None:
+        from PIL import ImageFont
+        font = ImageFont.load_default(size)
+    d = ImageDraw.Draw(Image.new("L", (1, 1)))
+    max_w = w * 0.8
+    lines, cur = [], ""
+    for word in text.split():
+        trial = f"{cur} {word}".strip()
+        if d.textlength(trial, font=font) <= max_w or not cur:
+            cur = trial
+        else:
+            lines.append(cur)
+            cur = word
+    if cur:
+        lines.append(cur)
+    if len(lines) > 3:
+        lines = lines[:3]
+        lines[-1] = lines[-1].rstrip(".,") + "…"
+    lh = int(size * 1.25)
+    tw = int(max(d.textlength(l, font=font) for l in lines))
+    px, py = int(size * 0.6), int(size * 0.4)
+    bw, bh = tw + 2 * px, lh * len(lines) + 2 * py
+    im = Image.new("RGBA", (bw + 8, bh + 8), (0, 0, 0, 0))
+    dr = ImageDraw.Draw(im)
+    dr.rounded_rectangle((4, 6, bw + 4, bh + 6), radius=int(size * 0.45), fill=(0, 0, 0, 70))
+    dr.rounded_rectangle((2, 2, bw + 2, bh + 2), radius=int(size * 0.45), fill=(255, 255, 255, 255))
+    for i, l in enumerate(lines):
+        lw = d.textlength(l, font=font)
+        dr.text((2 + (bw - lw) / 2, 2 + py + i * lh), l, font=font, fill=(15, 15, 15, 255))
+    im.save(out_path)
+    return out_path
 
 
 # ------------------------------------------------------------------ planning
@@ -161,12 +342,14 @@ def _sum(terms):
 
 
 def compose(words, duration, w, h, level, work_dir, video_in, audio_in, captions_vf, next_input,
-            log=None, cuts=(), ending_emoji="auto", music=None):
+            log=None, cuts=(), ending_emoji="auto", music=None, cam_cuts=(), title=None):
     """Returns (extra_input_args, graph_parts, video_out_label, audio_map).
 
     video_in: a labelled pad such as "[base]". audio_in: a stream/label such as "0:a:0", or None.
     captions_vf: e.g. "ass='...'" or "". next_input: index the first extra input will get.
     cuts: output times of jump cuts. music: {"path", "volume" (0-1), "offset"} or None.
+    cam_cuts: output times where the camera cuts to another speaker (white flash in Shorts style).
+    title: text for a white title box at the top (Shorts style), or None.
     """
     cfg = LEVELS.get(level) or LEVELS["off"]
     on = level in LEVELS and level != "off"
@@ -189,6 +372,12 @@ def compose(words, duration, w, h, level, work_dir, video_in, audio_in, captions
             t0 = max(0.0, q["t"] - 0.15)
             z.append(f"{q['amp']:.3f}*0.5*(1-cos(2*PI*clip(({T}-{t0:.2f})/0.9,0,1)))")
             sfx_events.append((q["t"], "bass"))
+        shorts = bool(cfg.get("shorts"))
+        glows = glow_times(words, E, avoid=cam_cuts) if shorts else []
+        cam_cuts = [c for c in cam_cuts if 0.2 < c < (E or D) - 0.2] if shorts else []
+        for t in glows:  # soft zoom with each green glow
+            t0 = max(0.0, t - 0.1)
+            z.append(f"0.07*0.5*(1-cos(2*PI*clip(({T}-{t0:.2f})/0.8,0,1)))")
         if E:  # slow, eased push-in for the punchline
             u = f"clip(({T}-{E})/{D - E:.2f},0,1)"
             z.append(f"{0.07 if cfg.get('smooth') else 0.14}*{u}*{u}*(3-2*{u})")
@@ -201,8 +390,25 @@ def compose(words, duration, w, h, level, work_dir, video_in, audio_in, captions
             x0, y0 = f"W*0.5*(1-1/{Z})", f"H*{ay}*(1-1/{Z})"
             chain += (f",perspective=x0='{x0}':y0='{y0}':x1='{x0}+W/{Z}':y1='{y0}':x2='{x0}':y2='{y0}+H/{Z}'"
                       f":x3='{x0}+W/{Z}':y3='{y0}+H/{Z}':eval=frame")
-        chain += (f",eq=saturation={sat}:contrast={con}:brightness={bri}:gamma=1.03,"
-                  f"colortemperature=temperature=5600:mix=0.35")
+        if shorts:
+            chain += (f",eq=saturation={sat}:contrast={con}:brightness={bri}:gamma=1.08,"
+                      f"colortemperature=temperature=6000:mix=0.15")
+        else:
+            chain += (f",eq=saturation={sat}:contrast={con}:brightness={bri}:gamma=1.03,"
+                      f"colortemperature=temperature=5600:mix=0.35")
+        if glows:
+            # green glow on key words: eases in and out over ~0.6 s (Shorts style)
+            g = "+".join(f"0.5*(1-cos(2*PI*clip((t-{t - 0.08:.2f})/0.6,0,1)))" for t in glows)
+            chain += (f",eq=gamma_g='1+0.55*({g})':gamma_r='1-0.12*({g})':gamma_b='1-0.3*({g})':"
+                      f"brightness='0.1*({g})':saturation='1+0.35*({g})':eval=frame")
+            sfx_events += [(max(0.0, t - 0.05), "bass") for t in glows]
+            if log:
+                log(f"Green glow on {len(glows)} key word(s)")
+        if cam_cuts:
+            # a quick white flash that fades out on every cut to another speaker
+            f = "+".join(f"between(t,{c - 0.03:.2f},{c + 0.25:.2f})*clip(1-(t-{c:.2f})/0.25,0,1)" for c in cam_cuts)
+            chain += f",eq=brightness='0.55*({f})':contrast='1-0.3*({f})':eval=frame"
+            sfx_events += [(max(0.0, c - 0.15), "whoosh") for c in cam_cuts]
         # glow flashes on cuts and zoom hits; motion-blur whip across each jump cut
         flash_t = sorted(set(p["cuts"]) | {q["t"] for q in p["pulses"]})
         if flash_t:
@@ -212,7 +418,11 @@ def compose(words, duration, w, h, level, work_dir, video_in, audio_in, captions
             en = "+".join(f"between(t,{c - 0.05:.2f},{c + 0.06:.2f})" for c in p["cuts"])
             chain += f",avgblur=sizeX=2:sizeY={min(200, int(h * 0.05))}:enable='{en}'"
             sfx_events += [(max(0.0, c - 0.12), "whoosh") for c in p["cuts"]]
-        if E:
+        if E and shorts:
+            chain += (f",eq=saturation=0.55:brightness=-0.07:contrast=1.05:enable='gte(t,{E})',"
+                      f"vignette=angle=PI/4:enable='gte(t,{E})'")
+            sfx_events.append((E, "boom"))
+        elif E:
             chain += (f",colortemperature=temperature=3000:mix=0.9:enable='gte(t,{E})',"
                       f"colorbalance=rm=0.12:gm=0.04:bm=-0.12:rh=0.08:bh=-0.1:enable='gte(t,{E})',"
                       f"eq=brightness=0.04:saturation=1.35:contrast=1.1:enable='gte(t,{E})'"
@@ -224,14 +434,37 @@ def compose(words, duration, w, h, level, work_dir, video_in, audio_in, captions
         graph.append(chain + cur)
 
         emoji = _ending_emoji(words, ending_emoji) if E else None
+        word = ending_word(words, E) if E and ending_emoji in ("word", "auto") else None
+        if word and shorts:
+            frames = shorts_word_frames(word.rstrip("!?"), w, h, work_dir / "ending_word", FPS)
+        else:
+            frames = word_frames(word, w, h, work_dir / "ending_word", FPS) if word else None
         png = emoji_png(emoji, int(min(w, h) * 0.3), work_dir / "ending_emoji.png") if emoji else None
-        if png:
+        if frames:
+            # the big word pops in at the punchline, below the streamer's face, and holds to the end
+            if log:
+                log(f"Punchline word: {word}")
+            inputs += ["-framerate", str(FPS), "-i", frames[0]]
+            ey = 0.7 if cfg.get("smooth") else 0.62
+            graph.append(f"[{idx}:v]format=rgba,tpad=stop_mode=clone:stop_duration={D:.2f},"
+                         f"setpts=PTS+{E:.2f}/TB[word]")
+            graph.append(f"{cur}[word]overlay=x='(W-w)/2':y='H*{ey}-h/2':eof_action=pass:"
+                         f"enable='gte(t,{E:.2f})'[fx1]")
+            cur, idx = "[fx1]", idx + 1
+        elif png:
             inputs += ["-loop", "1", "-framerate", str(FPS), "-t", f"{D:.2f}", "-i", str(png)]
             x = f"(W-w)/2+{int(w * 0.008)}*sin((t-{E})*5)"
             ey = 0.74 if cfg.get("smooth") else 0.52  # IRL: below the streamer's face, not over it
             y = f"H*{ey}-h/2+{int(h * 0.006)}*sin((t-{E})*3.3)"
             graph.append(f"{cur}[{idx}:v]overlay=x='{x}':y='{y}':enable='gte(t,{E + 0.05:.2f})'[fx1]")
             cur, idx = "[fx1]", idx + 1
+        tpng = title_png(title, w, h, work_dir / "title.png") if (title and shorts) else None
+        if tpng:
+            inputs += ["-loop", "1", "-framerate", str(FPS), "-t", f"{D:.2f}", "-i", str(tpng)]
+            graph.append(f"{cur}[{idx}:v]overlay=x='(W-w)/2':y='H*0.055':shortest=0:eof_action=pass[fxt]")
+            cur, idx = "[fxt]", idx + 1
+            if log:
+                log(f"Title box: {title}")
         if cfg["progress"]:
             bar_h = max(8, int(h * 0.008))
             graph.append(f"{cur}drawbox=x=0:y=0:w='iw*t/{max(D, 0.1):.2f}':h={bar_h}:"
@@ -242,7 +475,7 @@ def compose(words, duration, w, h, level, work_dir, video_in, audio_in, captions
     # ---------------- audio: original sound + sound effects + ducked music
     loud = bool(on and cfg.get("loud") and audio_in)
     if not sfx_events and not music and not loud:
-        return inputs, graph, "[vout]", audio_in
+        return inputs, graph, "[vout]", (audio_in if not audio_in or ":" in audio_in else f"[{audio_in}]")
     mix = []
     if audio_in:
         boost = ""

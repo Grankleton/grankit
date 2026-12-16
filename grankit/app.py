@@ -54,7 +54,7 @@ def _clip_params(form):
     """Sanitised clip/stream settings from the clip form (also saved for automatic streamer checks)."""
     f = lambda k, d="": str(form.get(k) or d).strip()  # noqa: E731
     min_len = _num(form, "min_len", 20)
-    effects_level, emoji = f("effects_level", "off"), f("ending_emoji", "auto")
+    effects_level, emoji = f("effects_level", "off"), f("ending_emoji", "word")
     return dict(
         url=f("url"), num_clips=max(1, min(20, _num(form, "num_clips", 5, int))), min_len=min_len,
         max_len=max(_num(form, "max_len", 60), min_len + 5),
@@ -65,8 +65,9 @@ def _clip_params(form):
         picker="ai" if f("picker") == "ai" and config.ANTHROPIC_API_KEY else "free",
         effects=effects_level if effects_level in effects.LEVELS else "off",
         layout=f("layout") if f("layout") in ("split", "facecam") else "full", jumpcuts=f("jumpcuts") in ("1", "on", "true"),
+        title_box=f("title_box", "1") in ("1", "on", "true"),
         music=f("music_choice", "none"), music_volume=max(0, min(100, _num(form, "music_volume", 60, int))),
-        ending_emoji=emoji if emoji in effects.ENDING_EMOJIS else "auto",
+        ending_emoji=emoji if emoji in effects.ENDING_EMOJIS else "word",
         source_kind="stream" if f("source_kind") == "stream" else "video",
         lead=max(0.0, min(60.0, _num(form, "lead", 12))), tail=max(0.0, min(30.0, _num(form, "tail", 2.5))),
     )
@@ -170,7 +171,7 @@ class GenerateReq(BaseModel):
     effects: str = "off"  # off | edit | hype
     music: str = "none"   # none | random | a file name in data/music
     music_volume: int = 60
-    ending_emoji: str = "auto"
+    ending_emoji: str = "word"
     script_source: str = "ai"  # ai (Claude writes it) | own (the prompt is your finished script)
 
 

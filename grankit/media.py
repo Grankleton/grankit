@@ -1,4 +1,5 @@
 """Thin FFmpeg / ffprobe helpers."""
+from pathlib import Path
 import json
 import shutil
 import subprocess
@@ -75,6 +76,14 @@ def ass_path(path):
     p = str(path).replace("\\", "/")
     p = p.replace(":", "\\:").replace("'", "\\'")
     return p
+
+
+FONTS_DIR = Path(__file__).resolve().parent / "fonts"
+
+
+def ass_filter(path):
+    """The ffmpeg ass= filter for a subtitle file, with GrankIT's bundled fonts (Anton) available."""
+    return f"ass='{ass_path(path)}':fontsdir='{ass_path(FONTS_DIR)}'"
 
 
 def thumbnail(video, out_jpg, at=0.5):

@@ -173,22 +173,34 @@ def download_chat(vod_id, dest, log=None):
     tmp.unlink(missing_ok=True)
     if log:
         log("Downloading the chat replay with TwitchDownloaderCLI (a long stream can take a few minutes)")
-    p = subprocess.Popen([cli, "chatdownload", "--id", str(vod_id), "-o", str(tmp)],
-                         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
-                         text=True, errors="replace")
-    while True:
-        try:
-            _, err = p.communicate(timeout=0.5)
-            break
-        except subprocess.TimeoutExpired:
-            if jobs.cancel_requested():
-                p.kill()
-                p.communicate()
-                tmp.unlink(missing_ok=True)
-                raise jobs.Cancelled() from None
-    if p.returncode != 0 or not tmp.exists():
+    why = ""
+    for attempt in (1, 2):
+        if attempt == 2:
+            if log:
+                log(f"Chat download failed ({why or 'no reason given'}), trying once more")
         tmp.unlink(missing_ok=True)
-        raise TwitchError(f"TwitchDownloaderCLI couldn't get the chat: {(err or '').strip()[-400:]}")
+        p = subprocess.Popen([cli, "chatdownload", "--id", str(vod_id), "-o", str(tmp)],
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                             text=True, errors="replace")
+        while True:
+            try:
+                out, _ = p.communicate(timeout=0.5)
+                break
+            except subprocess.TimeoutExpired:
+                if jobs.cancel_requested():
+                    p.kill()
+                    p.communicate()
+                    tmp.unlink(missing_ok=True)
+                    raise jobs.Cancelled() from None
+        if p.returncode == 0 and tmp.exists() and tmp.stat().st_size > 0:
+            break
+        # TwitchDownloaderCLI prints errors on stdout between [STATUS] progress updates
+        lines = [l.strip() for l in (out or "").replace("[STATUS]", "\n[STATUS]").splitlines()]
+        lines = [l for l in lines if l and not l.startswith("[STATUS]") and "Copyright" not in l]
+        why = " ".join(lines)[-400:] or f"exit code {p.returncode}"
+    else:
+        tmp.unlink(missing_ok=True)
+        raise TwitchError(f"TwitchDownloaderCLI couldn't get the chat: {why}")
     tmp.replace(dest)
     return dest
 
