@@ -10,7 +10,7 @@ import json
 import re
 from pathlib import Path
 
-from . import clipper, config, llm, moments, offline, reframe, twitch, youtube
+from . import clipper, config, llm, moments, offline, reedit, reframe, twitch, youtube
 from .media import ffmpeg, fmt_ts, probe, require_ffmpeg, thumbnail
 from .transcribe import transcribe
 
@@ -403,12 +403,20 @@ def run(job, p):
         fx = p.get("effects", "off")
         if fx == "edit" and kind == "hype":
             fx = "hype"  # hype moments get more punch-ins and shakes
+        settings = dict(aspect=p["aspect"], mode=p["reframe"], caption_style=p["caption_style"],
+                        caption_pos=p.get("caption_pos", "lower"), fx=fx, layout=p.get("layout", "full"),
+                        jumpcuts=p.get("jumpcuts", False), music_choice=p.get("music", "none"),
+                        music_volume=int(p.get("music_volume", 60)), ending_emoji=emoji, scene=scene,
+                        title=d.get("title_box") if p.get("title_box", True) else None)
+        report = {}
         out_dur = clipper.render_clip(str(src), src_info, start, end, str(mp4), tx if tx["segments"] else None,
-                                      p["aspect"], p["reframe"], p["caption_style"], p.get("caption_pos", "lower"),
-                                      job, fx=fx, layout=p.get("layout", "full"), jumpcuts=p.get("jumpcuts", False),
-                                      music_choice=p.get("music", "none"), music_volume=int(p.get("music_volume", 60)),
-                                      ending_emoji=emoji, streamer=ref, scene=scene,
-                                      title=d.get("title_box") if p.get("title_box", True) else None)
+                                      settings["aspect"], settings["mode"], settings["caption_style"],
+                                      settings["caption_pos"], job, fx=fx, layout=settings["layout"],
+                                      jumpcuts=settings["jumpcuts"], music_choice=settings["music_choice"],
+                                      music_volume=settings["music_volume"], ending_emoji=emoji, streamer=ref,
+                                      scene=scene, title=settings["title"], report=report)
+        reedit.save_recipe(job.id, name, src, start, end, tx if tx["segments"] else None, settings, report,
+                           streamer=ref)
         thumbnail(str(mp4), str(out_dir / f"{name}.jpg"), at=min(1.0, out_dur / 2))
         job.add_output({
             "file": f"/files/{job.id}/{name}.mp4", "thumb": f"/files/{job.id}/{name}.jpg",

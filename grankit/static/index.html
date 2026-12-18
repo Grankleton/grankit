@@ -34,6 +34,12 @@
   body.stream label.stream-only, body.stream span.stream-only { display: inline-block; }
   body.stream .video-only { display: none; }
   .clip.approved { border: 2px solid #1a6; } .clip.rejected { opacity: .45; }
+  #editDlg { width: min(560px, 94vw); border: 1px solid #ccc; border-radius: 10px; padding: 16px; }
+  #editDlg label { display: block; margin-top: 10px; font-weight: bold; font-size: 13px; }
+  #editDlg input[type=text], #editDlg select, #editDlg textarea { width: 100%; box-sizing: border-box; }
+  #editDlg textarea { height: 170px; font-family: inherit; }
+  #editDlg .hint { font-weight: normal; color: #777; font-size: 12px; }
+  .editing { color: #a60; font-weight: bold; }
   .rev button { padding: 3px 8px; margin: 4px 4px 0 0; cursor: pointer; }
   .rev .badge { font-weight: bold; } .tag { background: #eef; padding: 1px 6px; border-radius: 8px; font-size: 12px; }
   body.only-pending .clip:not(.pending), body.only-approved .clip:not(.approved) { display: none; }
@@ -380,6 +386,7 @@ function doExport() {
 
 async function loadOptions() {
   const o = await (await fetch('/api/options')).json();
+  OPTS = o;
   fill('.aspects', Object.fromEntries(o.aspects.map(a => [a, a])));
   fill('.capstyles', o.caption_styles);
   fill('.fxsel', o.effects);
@@ -472,7 +479,7 @@ async function refresh() {
   const box = $('#jobs');
   if (!list.length) { box.innerHTML = '<p class="muted">Nothing yet.</p>'; return; }
   for (const j of list) {
-    const key = j.id + j.status + j.outputs.length + j.progress + j.message + j.outputs.map(o => o.review || '').join();
+    const key = j.id + j.status + j.outputs.length + j.progress + j.message + j.outputs.map(o => (o.review || '') + (o.editing || '') + o.file).join();
     if (rendered[j.id] === key) continue;
     rendered[j.id] = key;
     let el = document.getElementById('job-' + j.id);
@@ -499,7 +506,10 @@ async function refresh() {
              <button onclick="copy(this.dataset.t)" data-t="${esc(o.description + ' ' + (o.hashtags || []).join(' '))}">Copy caption</button></div>` : ''}
           ${o.reason ? `<details><summary>Why this clip</summary>${esc(o.reason)}</details>` : ''}
           ${o.script ? `<details><summary>Script</summary><pre>${esc(o.script)}</pre></details>` : ''}
+          ${o.editing === 'running' ? '<div class="editing">⏳ Re-rendering with your changes…</div>' : ''}
+          ${o.editing === 'failed' ? `<div class="err">Edit failed: ${esc(o.edit_error || '')}</div>` : ''}
           <a href="${o.file}" download>⬇ Download MP4</a>
+          ${j.type === 'clip' && o.editing !== 'running' ? ` · <a href="#" onclick="openEdit('${j.id}', ${i}); return false">✏️ Edit</a>` : ''}
           ${o.source_link ? ` · <a href="${esc(o.source_link)}" target="_blank" rel="noopener">Watch in stream</a>` : ''}
           ${o.viewer_clip ? ` · <a href="${esc(o.viewer_clip)}" target="_blank" rel="noopener">Viewer clip</a>` : ''}
           ${j.type === 'clip' ? `<div class="rev"><span class="badge">${
@@ -514,7 +524,67 @@ async function refresh() {
   [...box.children].forEach(c => { if (c.id && !ids.has(c.id)) c.remove(); });
 }
 
+let OPTS = {};
+let editing = null;
+async function openEdit(id, i) {
+  const r = await fetch(`/api/jobs/${id}/outputs/${i}/edit`);
+  const e = await r.json();
+  if (!r.ok) { alert(e.detail || 'This clip cannot be edited.'); return; }
+  if (!e.source_ok) { alert("This clip's source video has been cleaned up, so it can't be re-rendered."); return; }
+  editing = { id, i };
+  const d = $('#editDlg');
+  const opt = (obj, cur) => Object.entries(obj).map(([k, v]) =>
+    `<option value="${esc(k)}"${k === cur ? ' selected' : ''}>${esc(v)}</option>`).join('');
+  const fx = Object.fromEntries(Object.entries(OPTS.effects || {}).filter(([k]) => k !== 'irl'));
+  const fxCur = e.fx === 'irl' ? 'edit' : e.fx;
+  d.querySelector('[name=ending_emoji]').innerHTML = opt(OPTS.ending_emojis || {}, e.ending_emoji);
+  d.querySelector('[name=ending_text]').value = e.ending_text;
+  d.querySelector('[name=fx]').innerHTML = opt(fx, fxCur);
+  d.querySelector('[name=caption_style]').innerHTML = opt(Object.assign({none: 'No captions'}, OPTS.caption_styles || {}), e.caption_style);
+  d.querySelector('[name=captions]').value = e.captions.join('\n');
+  d.querySelector('[name=title]').value = e.title;
+  d.querySelector('[name=music_choice]').innerHTML = opt(Object.assign({none: 'No music', random: 'Random from my music'},
+    Object.fromEntries((OPTS.music || []).map(m => [m, m]))), e.music_choice);
+  d.querySelector('[name=music_volume]').value = e.music_volume;
+  d.querySelector('#editIrl').style.display = e.irl ? '' : 'none';
+  d.querySelector('#editMsg').textContent = '';
+  d.showModal();
+}
+async function saveEdit() {
+  const d = $('#editDlg'), v = n => d.querySelector(`[name=${n}]`).value;
+  const body = { ending_emoji: v('ending_emoji'), ending_text: v('ending_text'), fx: v('fx'),
+    caption_style: v('caption_style'), title: v('title'), music_choice: v('music_choice'),
+    music_volume: +v('music_volume'), captions: v('captions').split('\n').filter(l => l.trim()) };
+  const r = await fetch(`/api/jobs/${editing.id}/outputs/${editing.i}/edit`, { method: 'POST',
+    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  if (!r.ok) { d.querySelector('#editMsg').textContent = (await r.json()).detail || 'Could not save.'; return; }
+  d.close(); refresh();
+}
+
 loadOptions(); refresh(); setInterval(refresh, 2500);
 </script>
+<dialog id="editDlg">
+  <h3 style="margin-top:0">✏️ Edit this clip</h3>
+  <div class="hint">Change anything below, then re-render. Only this clip is made again, from the same video,
+    so it takes about half a minute.</div>
+  <label>Ending <select name="ending_emoji"></select></label>
+  <label>Ending word <span class="hint">(shown big at the end; leave empty for no word)</span>
+    <input type="text" name="ending_text" maxlength="24"></label>
+  <label>Effects <select name="fx"></select></label>
+  <div id="editIrl" class="hint">This is an IRL / camera clip: any effects level gives it the IRL edit
+    (smooth camera, green glow, white flashes); "Off" removes the effects.</div>
+  <label>Caption style <select name="caption_style"></select></label>
+  <label>Caption text <span class="hint">(one line per phrase: fix words, but keep the same number of lines)</span>
+    <textarea name="captions"></textarea></label>
+  <label>Title box at the top <span class="hint">(IRL / camera clips with effects; leave empty for none)</span>
+    <input type="text" name="title" maxlength="140"></label>
+  <label>Music <select name="music_choice"></select></label>
+  <label>Music volume <input type="range" name="music_volume" min="0" max="100"></label>
+  <div id="editMsg" class="err" style="margin-top:8px"></div>
+  <div style="margin-top:14px; text-align:right">
+    <button type="button" onclick="$('#editDlg').close()">Cancel</button>
+    <button type="button" onclick="saveEdit()"><b>Re-render clip</b></button>
+  </div>
+</dialog>
 </body>
 </html>

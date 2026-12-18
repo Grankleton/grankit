@@ -182,6 +182,17 @@ def set_review(jid, index, state):
     return True
 
 
+def set_output_fields(jid, index, **fields):
+    """Update fields of one clip of a project (used when a clip is edited and rendered again)."""
+    with _lock:
+        j = _jobs.get(jid)
+        if not j or not 0 <= index < len(j["outputs"]):
+            return False
+        j["outputs"][index].update(fields)
+    _save()
+    return True
+
+
 def find(**match):
     """Jobs whose fields equal all of `match` (e.g. vod_id='123')."""
     with _lock:

@@ -8,7 +8,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import captions, clipper, config, effects, export, generator, jobs, music, stream, streamers, twitch, youtube
+from . import captions, clipper, config, effects, export, generator, jobs, music, reedit, stream, streamers, twitch, youtube
 
 app = FastAPI(title="GrankIT")
 jobs.load()
@@ -246,6 +246,47 @@ def review_clip(jid: str, index: int, req: ReviewReq):
         raise HTTPException(400, "state must be pending, approved or rejected")
     if not jobs.set_review(jid, index, req.state):
         raise HTTPException(404, "Not found")
+    return {"ok": True}
+
+
+class EditReq(BaseModel):
+    ending_emoji: str | None = None
+    ending_text: str | None = None
+    fx: str | None = None
+    caption_style: str | None = None
+    title: str | None = None
+    music_choice: str | None = None
+    music_volume: int | None = None
+    captions: list[str] | None = None
+
+
+@app.get("/api/jobs/{jid}/outputs/{index}/edit")
+def get_edit(jid: str, index: int):
+    """What can be changed on a finished clip, with its current values."""
+    e = reedit.editable(jid, index)
+    if e is None:
+        raise HTTPException(404, "This clip was made before editing existed, so it can't be edited. Make it again.")
+    return e
+
+
+@app.post("/api/jobs/{jid}/outputs/{index}/edit")
+def post_edit(jid: str, index: int, req: EditReq):
+    """Change a finished clip (ending word, effects, captions, title box, music) and render it again."""
+    changes = {k: v for k, v in req.model_dump().items() if v is not None}
+    if "fx" in changes and changes["fx"] not in effects.LEVELS:
+        raise HTTPException(400, "Unknown effects level")
+    if "caption_style" in changes and changes["caption_style"] not in captions.PRESETS and changes["caption_style"] != "none":
+        raise HTTPException(400, "Unknown caption style")
+    if "ending_emoji" in changes and changes["ending_emoji"] not in effects.ENDING_EMOJIS:
+        raise HTTPException(400, "Unknown ending")
+    if changes.get("music_choice") not in (None, "none", "random") and changes["music_choice"] not in [t.name for t in music.tracks()]:
+        raise HTTPException(400, "That track isn't in your music library")
+    try:
+        reedit.start_edit(jid, index, changes)
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+    except (ValueError, RuntimeError) as e:
+        raise HTTPException(400, str(e))
     return {"ok": True}
 
 

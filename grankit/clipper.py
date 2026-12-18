@@ -8,6 +8,7 @@ import random
 
 from . import captions, config, effects, jobs, llm, music, offline, reframe
 from .media import ass_filter, ass_path, fmt_ts, ffmpeg, parse_ts, probe, require_ffmpeg, thumbnail
+from . import reedit
 from .transcribe import transcribe, words_between
 
 
@@ -112,7 +113,9 @@ def _remap(t, segs):
 
 def render_clip(src, info, start, end, out_path, transcript, aspect, mode, caption_style, caption_pos, job,
                 fx="off", layout="full", jumpcuts=False, music_choice="none", music_volume=60,
-                ending_emoji="auto", streamer=None, scene=None, title=None):
+                ending_emoji="auto", streamer=None, scene=None, title=None, ending_text=None, report=None, mute=()):
+    """Render one clip. ending_text overrides the automatic ending word. report (a dict) gets what was
+    actually used (ending word, effects level, caption style), so the clip can be edited later."""
     out_w, out_h = config.ASPECTS[aspect]
     dur = end - start
     cam, irl, follow = None, False, None
@@ -205,7 +208,8 @@ def render_clip(src, info, start, end, out_path, transcript, aspect, mode, capti
             audio_in = "asel"
         else:
             audio_in = "0:a:0"
-        bad = captions.bad_spans(words)
+        bad = captions.bad_spans(words) + [((_remap(a, segs), _remap(b, segs)) if segs else (a, b))
+                                           for a, b in mute]
         if bad:  # mute swears and slurs (the audience is often kids)
             on = "+".join(f"between(t,{a:.2f},{b:.2f})" for a, b in bad)
             src = f"[{audio_in}]" if not audio_in.startswith("[") else audio_in
@@ -228,7 +232,9 @@ def render_clip(src, info, start, end, out_path, transcript, aspect, mode, capti
         words, out_dur, out_w, out_h, fx, config.WORK_DIR / job.id / Path(out_path).stem, "[base]",
         audio_in, captions_vf, next_input=2 if split else 1, log=job.log, cuts=cuts,
         ending_emoji=ending_emoji, music=mus, cam_cuts=(follow or {}).get("cuts", ()) if not segs else (),
-        title=title)
+        title=title, ending_text=ending_text, report=report)
+    if report is not None:
+        report.update(fx=fx, caption_style=caption_style)
     args = inputs + extra + ["-filter_complex", ";".join(graph + fx_graph), "-map", v_out]
     if a_out:
         args += ["-map", a_out, "-c:a", "aac", "-b:a", "160k"]
@@ -296,11 +302,20 @@ def run(job, p):
         job.stage(f"Rendering clip {i + 1}/{len(clips)}: {c.get('title', '')}", 0.55 + 0.45 * i / len(clips))
         name = f"clip_{i + 1:02d}"
         mp4 = out_dir / f"{name}.mp4"
-        out_dur = render_clip(str(src), info, c["start"], min(c["end"], info["duration"]), str(mp4), transcript,
-                              p["aspect"], p["reframe"], p["caption_style"], p.get("caption_pos", "lower"), job,
-                              fx=p.get("effects", "off"), layout=p.get("layout", "full"),
-                              jumpcuts=p.get("jumpcuts", False), music_choice=p.get("music", "none"),
-                              music_volume=int(p.get("music_volume", 60)), ending_emoji=p.get("ending_emoji", "auto"))
+        settings = dict(aspect=p["aspect"], mode=p["reframe"], caption_style=p["caption_style"],
+                        caption_pos=p.get("caption_pos", "lower"), fx=p.get("effects", "off"),
+                        layout=p.get("layout", "full"), jumpcuts=p.get("jumpcuts", False),
+                        music_choice=p.get("music", "none"), music_volume=int(p.get("music_volume", 60)),
+                        ending_emoji=p.get("ending_emoji", "auto"), scene=None, title=None)
+        report = {}
+        c_end = min(c["end"], info["duration"])
+        out_dur = render_clip(str(src), info, c["start"], c_end, str(mp4), transcript,
+                              settings["aspect"], settings["mode"], settings["caption_style"],
+                              settings["caption_pos"], job, fx=settings["fx"], layout=settings["layout"],
+                              jumpcuts=settings["jumpcuts"], music_choice=settings["music_choice"],
+                              music_volume=settings["music_volume"], ending_emoji=settings["ending_emoji"],
+                              report=report)
+        reedit.save_recipe(job.id, name, src, c["start"], c_end, transcript, settings, report)
         thumbnail(str(mp4), str(out_dir / f"{name}.jpg"), at=min(1.0, (c["end"] - c["start"]) / 2))
         job.add_output({
             "file": f"/files/{job.id}/{name}.mp4", "thumb": f"/files/{job.id}/{name}.jpg",

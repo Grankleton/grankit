@@ -342,7 +342,8 @@ def _sum(terms):
 
 
 def compose(words, duration, w, h, level, work_dir, video_in, audio_in, captions_vf, next_input,
-            log=None, cuts=(), ending_emoji="auto", music=None, cam_cuts=(), title=None):
+            log=None, cuts=(), ending_emoji="auto", music=None, cam_cuts=(), title=None, ending_text=None,
+            report=None):
     """Returns (extra_input_args, graph_parts, video_out_label, audio_map).
 
     video_in: a labelled pad such as "[base]". audio_in: a stream/label such as "0:a:0", or None.
@@ -350,6 +351,8 @@ def compose(words, duration, w, h, level, work_dir, video_in, audio_in, captions
     cuts: output times of jump cuts. music: {"path", "volume" (0-1), "offset"} or None.
     cam_cuts: output times where the camera cuts to another speaker (white flash in Shorts style).
     title: text for a white title box at the top (Shorts style), or None.
+    ending_text: your own ending word (overrides the automatic pick; "" for no word). report: a dict that
+    gets the ending word actually used.
     """
     cfg = LEVELS.get(level) or LEVELS["off"]
     on = level in LEVELS and level != "off"
@@ -435,6 +438,11 @@ def compose(words, duration, w, h, level, work_dir, video_in, audio_in, captions
 
         emoji = _ending_emoji(words, ending_emoji) if E else None
         word = ending_word(words, E) if E and ending_emoji in ("word", "auto") else None
+        if E and ending_text is not None and ending_emoji in ("word", "auto"):
+            t = re.sub(r"\s+", " ", ending_text).strip().upper()[:24]
+            word = t if t and not _BLOCK.search(re.sub(r"[^a-z]", "", t.lower())) else None
+        if report is not None:
+            report["ending_word"] = word or ""
         if word and shorts:
             frames = shorts_word_frames(word.rstrip("!?"), w, h, work_dir / "ending_word", FPS)
         else:

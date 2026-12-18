@@ -41,7 +41,7 @@ def build(include_projects=True, include_music=False, include_backgrounds=False)
                 folder = config.OUTPUTS_DIR / j["id"]
                 if folder.is_dir():
                     for f in sorted(folder.iterdir()):
-                        if f.is_file():
+                        if f.is_file() and not f.name.endswith((".recipe.json", ".npy", ".edit.mp4")):
                             _add(z, f, f"{top}/data/outputs/{j['id']}/{f.name}")
             z.writestr(f"{top}/data/jobs.json", json.dumps(done, indent=1))
         if include_music:
@@ -71,7 +71,7 @@ def approved():
     for j in jobs.all_jobs():
         for i, o in enumerate(j["outputs"]):
             if o.get("review") == "approved":
-                f = config.OUTPUTS_DIR / j["id"] / Path(o["file"]).name
+                f = config.OUTPUTS_DIR / j["id"] / Path(o["file"].split("?")[0]).name
                 if f.exists():
                     items.append((j, i, o, f))
     if not items:
